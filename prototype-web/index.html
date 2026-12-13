@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DersPDF · Kitaplığım</title>
+<link rel="stylesheet" href="/style.css">
+<header><strong>DersPDF</strong><span id="date"></span></header>
+<main id="home">
+  <section class="shelf"><div class="heading"><h1>Kitaplığım</h1><label class="import">+ PDF ekle<input disabled id="file" type="file" accept="application/pdf,.pdf"></label></div>
+    <nav id="filters" aria-label="Derslere göre filtrele"></nav>
+    <div id="books"></div><button id="demo">Örnek sayfayı aç</button>
+  </section>
+  <aside><h2>Bugünkü performansım</h2><strong id="total">0 dk</strong><p>Toplam çalışma</p>
+    <div id="progress"></div><button id="editGoal">Günlük hedef belirle</button></aside>
+</main>
+<dialog id="importDialog"><form id="importForm"><h2>Kitaplığa ekle</h2><p id="importName"></p>
+  <label>Ders<input id="category" list="subjects" required maxlength="60" placeholder="Ders seç veya yaz"></label>
+  <label id="subLabel">Alt kategori (isteğe bağlı)<input id="sub" list="tags" maxlength="60" placeholder="Örneğin TYT"></label>
+  <label id="countLabel" hidden><input id="count" type="checkbox" checked> Çalışma süresine dahil et</label>
+  <div class="buttons"><button type="button" data-close>Vazgeç</button><button class="primary">Kitaplığa ekle</button></div></form></dialog>
+<dialog id="goalDialog"><form id="goalForm"><h2>Günlük hedef</h2>
+  <label>Ders<input id="goalSubject" required list="subjects" maxlength="60"></label>
+  <label>Günlük dakika<input id="minutes" required type="number" min="1" max="1440" value="30"></label>
+  <div class="buttons"><button type="button" data-close>Vazgeç</button><button class="primary">Kaydet</button></div></form></dialog>
+<datalist id="subjects"></datalist><datalist id="tags"></datalist>
+<main id="workspace" hidden>
+  <section class="controls">
+    <button id="back">← Kitaplığım</button>
+    <h1 id="bookTitle">Okuyucu</h1>
+    <label>Çalışma kaydı<select id="sessionSubject"></select></label>
+    <button id="timer" class="primary">Çalışmayı başlat</button><output id="elapsed"></output>
+    <button id="keep" hidden>Kitaplığıma ekle</button>
+    <fieldset id="actions" disabled>
+      <legend>DersPDF ile paylaş</legend>
+      <select id="edition" aria-label="Paylaşılacak sürüm"><option value="marked">Çizimlerimle</option><option value="clean">Temiz kopya</option></select>
+      <button id="marked">QR ile paylaş</button>
+      <div id="result" hidden>
+        <canvas id="qr" aria-label="Kitabı açan QR kodu"></canvas>
+        <p>Aynı Wi-Fi ağına bağlanıp telefonunun kamerasıyla okut.</p>
+      </div>
+      <details><summary>Diğer seçenekler</summary>
+        <button id="send">Bağlantıyı paylaş</button>
+        <button id="nearby" hidden>Dosyayı cihaz paylaşımıyla gönder</button>
+        <button id="download">PDF olarak indir</button>
+        <input id="address" hidden readonly aria-label="DersPDF bağlantısı">
+      </details>
+    </fieldset>
+  </section>
+  <section class="reader" aria-label="PDF okuyucu">
+    <div class="bar"><button id="prev" disabled aria-label="Önceki sayfa">←</button><span id="page">Sayfa seçilmedi</span><button id="next" disabled aria-label="Sonraki sayfa">→</button><button id="undo" disabled>Geri al</button></div>
+    <div id="sheet" hidden><canvas id="paper"></canvas><canvas id="ink" aria-label="Çizim alanı"></canvas></div>
+    <p id="empty">Çizime başlamak için örnek sayfayı veya kendi PDF’ini aç.</p>
+  </section>
+</main>
+<p role="status" id="status"></p>
+<script type="module" src="/app.js"></script>
+</html>

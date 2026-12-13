@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "DersPDF",
+    "slug": "derspdf",
+    "scheme": "derspdf",
+    "version": "1.0.0",
+    "platforms": [
+      "ios",
+      "android"
+    ],
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/book-mark.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#6B21A8"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.derspdf.mobile",
+      "icon": "./assets/icon.png"
+    },
+    "android": {
+      "package": "app.derspdf.mobile",
+      "softwareKeyboardLayoutMode": "resize",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#FFFFFF"
+      }
+    },
+    "plugins": [
+      ["expo-splash-screen", {
+        "image": "./assets/book-mark.png",
+        "imageWidth": 200,
+        "backgroundColor": "#6B21A8"
+      }]
+    ]
+  }
+}
