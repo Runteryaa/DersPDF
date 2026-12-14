@@ -2,6 +2,7 @@
   "expo": {
     "name": "DersPDF",
     "slug": "derspdf",
+    "owner": "ekremus-team",
     "scheme": "derspdf",
     "version": "1.0.0",
     "platforms": [
@@ -11,7 +12,7 @@
     "orientation": "default",
     "icon": "./assets/icon.png",
     "splash": {
-      "image": "./assets/book-mark.png",
+      "image": "./assets/splash-lockup.png",
       "resizeMode": "contain",
       "backgroundColor": "#6B21A8"
     },
@@ -29,11 +30,28 @@
       }
     },
     "plugins": [
-      ["expo-splash-screen", {
-        "image": "./assets/book-mark.png",
-        "imageWidth": 200,
-        "backgroundColor": "#6B21A8"
-      }]
-    ]
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-lockup.png",
+          "imageWidth": 224,
+          "android": {
+            "imageWidth": 192
+          },
+          "backgroundColor": "#6B21A8"
+        }
+      ],
+      "expo-secure-store",
+      "expo-notifications"
+    ],
+    "extra": {
+      "derspdfAds": {
+        "android": false,
+        "ios": false
+      },
+      "eas": {
+        "projectId": "474231c2-a51e-4510-811d-e94e384f04be"
+      }
+    }
   }
 }

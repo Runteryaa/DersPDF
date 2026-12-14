@@ -2,3 +2,6 @@ node_modules/
 .expo/
 dist/
 mobile/pdf.reader
+.env
+.env.*
+derspdf-plus.sqlite*

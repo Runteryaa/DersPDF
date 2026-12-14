@@ -1,7 +1,10 @@
 import React,{createContext,useContext,useEffect,useId,useLayoutEffect,useMemo,useRef,useState} from 'react';
-import { AccessibilityInfo, Animated, Easing, Image, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { AccessibilityInfo, Animated, Easing, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import * as SplashScreen from 'expo-splash-screen';
+import { Mascot } from './duri-mascot';
+import { isEasterEgg, tapLine } from './duri-dialogue';
+import { SPLASH_BACKGROUND, SPLASH_LOGO_BOOK_CENTER, SPLASH_LOGO_BOOK_WIDTH, preloadSplashLogo } from './splash-brand';
 import Svg,{Circle,Defs,Ellipse,LinearGradient,Path,RadialGradient,Rect,Stop} from 'react-native-svg';
 import {
   Atom, Award, BookOpen, BookOpenText, Briefcase, Calculator, Check, Compass,
@@ -32,26 +35,28 @@ export const themes={
   light:{
     mode:'light',
     dark:false,
-    canvas:'#FAF7F2',
-    paper:'#FFFDF9',
+    canvas:'#F6F2FF',
+    paper:'#FFFFFF',
     paperAlt:'#F6F0FA',
-    lavender:'#F3EEFA',
+    lavender:'#F1EBFF',
     lavenderDeep:'#E8DCF8',
     ink:'#291D35',
     muted:'#5E506A',
     line:'#E2D6EF',
     edge:'#CFC0E3',
     btnLip:'#B8A4D2',
-    plum:'#6B21A8',
-    plumBright:'#7E22CE',
-    plumEdge:'#4C1D95',
-    violet:'#EDE3FA',
+    plum:'#6D28D9',
+    plumBright:'#58CC02',
+    plumEdge:'#58A700',
+    violet:'#EDE4FF',
     selectedInk:'#4C1D95',
+    sun:'#FFC83D',
+    sunEdge:'#D99A00',
     apricot:'#FFC59E',
     apricotEdge:'#C98B63',
-    streak:'#F59E0B',
-    emerald:'#047857',
-    emeraldBright:'#059669',
+    streak:'#FF9600',
+    emerald:'#46A302',
+    emeraldBright:'#58CC02',
     emeraldSoft:'#DCFCE7',
     emeraldInk:'#065F46',
     emeraldLip:'#064E3B',
@@ -90,10 +95,12 @@ export const themes={
     edge:'#483663',
     btnLip:'#0B0612',
     plum:'#C084FC',
-    plumBright:'#7E22CE',
-    plumEdge:'#4C1D95',
+    plumBright:'#58CC02',
+    plumEdge:'#58A700',
     violet:'#3B275C',
     selectedInk:'#FAF7F2',
+    sun:'#FFC83D',
+    sunEdge:'#B07A00',
     apricot:'#FFC59E',
     apricotEdge:'#9A5B36',
     streak:'#FBBF24',
@@ -216,11 +223,18 @@ export function tagMeta(tag='',dark=false){
   return {Icon:entry.Icon,...(dark?entry.dark:entry.light)};
 }
 
+const stylesCache=new WeakMap();
 function makeStyles(t){
+  if(stylesCache.has(t))return stylesCache.get(t);
+  const out=buildStyles(t);
+  stylesCache.set(t,out);
+  return out;
+}
+function buildStyles(t){
   return StyleSheet.create({
     root:{flex:1,backgroundColor:t.canvas},
     body:{alignSelf:'center',width:'100%',maxWidth:1160,paddingHorizontal:16,paddingTop:10,paddingBottom:34,gap:14},
-    title:{fontFamily:serif,fontSize:25,letterSpacing:-0.6,color:t.ink,flexShrink:1},
+    title:{fontSize:27,fontWeight:'900',letterSpacing:-0.8,color:t.ink,flexShrink:1},
     brand:{fontSize:22,fontWeight:'800',letterSpacing:-0.9,color:t.ink,flexShrink:1},
     section:{gap:12,minWidth:0},
     row:{flexDirection:'row',flexWrap:'wrap',alignItems:'center',gap:8},
@@ -231,25 +245,27 @@ function makeStyles(t){
     meta:{fontSize:13,lineHeight:18,color:t.muted},
     bodyText:{fontSize:14,lineHeight:20,color:t.ink},
     field:{fontSize:15,fontWeight:'700',color:t.ink},
-    hero:{borderRadius:26,overflow:'hidden',backgroundColor:t.heroBg,borderWidth:1.5,borderColor:t.heroBorder,borderBottomWidth:5,borderBottomColor:t.heroLip,padding:18,gap:12,boxShadow:t.heroShadow},
+    hero:{borderRadius:30,overflow:'hidden',backgroundColor:t.heroBg,borderWidth:1.5,borderColor:t.heroBorder,borderBottomWidth:6,borderBottomColor:t.heroLip,padding:20,gap:14,boxShadow:t.heroShadow},
     light:{color:'#FAF7F2',fontWeight:'600',flexShrink:1},
-    metric:{fontFamily:serif,fontSize:38,letterSpacing:-1.3,color:'#FFF'},
+    metric:{fontSize:44,fontWeight:'900',letterSpacing:-1.5,color:'#FFF',fontVariant:['tabular-nums']},
     heroTitle:{color:'#F3EEFA',fontSize:15,fontWeight:'700',flexShrink:1},
     heroFoot:{gap:8,borderTopWidth:1,borderTopColor:'#FFFFFF36',paddingTop:12},
     track:{height:8,borderRadius:4,backgroundColor:'#FFFFFF28',overflow:'hidden'},
     fill:{height:8,backgroundColor:t.apricot,borderRadius:4},
-    card:{padding:15,borderColor:t.line,borderWidth:1.5,borderBottomWidth:4,borderBottomColor:t.dark?t.btnLip:t.edge,borderRadius:22,backgroundColor:t.paper,gap:11,boxShadow:t.cardShadow},
-    button:{minHeight:42,maxWidth:'100%',overflow:'hidden',flexDirection:'row',gap:7,alignItems:'center',justifyContent:'center',borderColor:t.edge,borderWidth:1.5,borderBottomWidth:4,borderBottomColor:t.btnLip,borderRadius:16,paddingHorizontal:13,paddingVertical:8,alignSelf:'flex-start',backgroundColor:t.paper},
+    card:{padding:16,borderColor:t.line,borderWidth:1.5,borderBottomWidth:5,borderBottomColor:t.dark?t.btnLip:t.edge,borderRadius:24,backgroundColor:t.paper,gap:12,boxShadow:t.cardShadow},
+    button:{minHeight:48,maxWidth:'100%',overflow:'hidden',flexDirection:'row',gap:8,alignItems:'center',justifyContent:'center',borderColor:t.edge,borderWidth:1.5,borderBottomWidth:5,borderBottomColor:t.btnLip,borderRadius:18,paddingHorizontal:16,paddingVertical:10,alignSelf:'flex-start',backgroundColor:t.paper},
     quiet:{backgroundColor:'transparent',borderColor:'transparent',borderBottomWidth:0,borderWidth:0},
-    primary:{backgroundColor:t.plumBright,borderColor:t.plumBright,borderBottomWidth:4,borderBottomColor:t.plumEdge},
-    chip:{borderRadius:18,paddingHorizontal:12,backgroundColor:t.paper},
+    primary:{backgroundColor:t.plumBright,borderColor:t.plumBright,borderBottomWidth:5,borderBottomColor:t.plumEdge},
+    chip:{borderRadius:20,paddingHorizontal:14,backgroundColor:t.paper},
     selected:{backgroundColor:t.violet,borderColor:t.plum,borderBottomColor:t.plumEdge},
-    focus:{borderColor:'#B45309',boxShadow:'0 0 0 2px #F59E0B'},
-    btnText:{fontWeight:'700',fontSize:14,flexShrink:1},
+    focus:{borderColor:'#B45309',boxShadow:'0 0 0 3px #F59E0B'},
+    btnText:{fontWeight:'800',fontSize:15,letterSpacing:0.1,flexShrink:1},
     btnBadge:{paddingHorizontal:7,paddingVertical:2,borderRadius:9,marginLeft:2},
     btnBadgeText:{fontSize:11,fontWeight:'800',fontVariant:['tabular-nums']},
-    pressed:{transform:[{translateY:2},{scale:.985}],opacity:.94},
+    // Basılınca düğme aşağı batar ve alt kenarı incelir (Duolingo tarzı 3D tepki).
+    pressed:{transform:[{translateY:3},{scale:.98}],borderBottomWidth:2,opacity:.97},
     pressedQuiet:{opacity:.72,transform:[{scale:.97}]},
+    disabledLip:{borderBottomColor:t.line,borderBottomWidth:3},
     input:{minHeight:46,borderRadius:15,borderWidth:1.5,borderBottomWidth:4,borderColor:t.edge,borderBottomColor:t.btnLip,paddingHorizontal:14,paddingVertical:9,fontSize:15,color:t.ink,backgroundColor:t.inputBg},
     book:{flexDirection:'row',alignItems:'center',gap:12,borderRadius:20,padding:12,backgroundColor:t.paper,borderWidth:1.5,borderColor:t.line,borderBottomWidth:4,borderBottomColor:t.dark?t.btnLip:t.edge,boxShadow:t.cardShadow},
     cover:{height:60,width:45,borderRadius:8,overflow:'hidden',borderLeftWidth:4,alignItems:'center',justifyContent:'center',transform:[{rotate:'-3deg'}],boxShadow:'0 4px 8px rgba(0,0,0,.22)'},
@@ -257,23 +273,22 @@ function makeStyles(t){
     sheet:{alignSelf:'center',width:'100%',maxWidth:960,paddingHorizontal:16,paddingVertical:14,gap:12,flexGrow:1},
     ringValue:{color:'#FFFFFF',fontSize:18,fontWeight:'800',fontVariant:['tabular-nums']},
     ringSub:{color:'#F3EEFA',fontSize:10,fontWeight:'700'},
-    setupArtWrap:{width:'100%',height:92,borderRadius:22,overflow:'hidden',borderWidth:1.5,borderBottomWidth:4,borderColor:t.heroBorder,borderBottomColor:t.heroLip},
     mascotRow:{flexDirection:'row',alignItems:'center',gap:11},
-    bubble:{flex:1,position:'relative',padding:12,borderRadius:20,backgroundColor:t.lavender,borderWidth:1.5,borderColor:t.bubbleBorder,borderBottomWidth:4,borderBottomColor:t.bubbleLip,gap:3},
+    bubble:{flex:1,position:'relative',padding:14,borderRadius:22,backgroundColor:t.lavender,borderWidth:1.5,borderColor:t.bubbleBorder,borderBottomWidth:5,borderBottomColor:t.bubbleLip,gap:4},
     bubbleTail:{position:'absolute',left:-7,top:18,width:12,height:12,backgroundColor:t.lavender,borderLeftWidth:1.5,borderBottomWidth:1.5,borderColor:t.bubbleBorder,transform:[{rotate:'45deg'}]},
-    bubbleTitle:{fontSize:13,fontWeight:'800',color:t.plum},
-    bubbleText:{fontSize:13,lineHeight:18,color:t.ink,fontWeight:'600'},
-    glassDark:{overflow:'hidden',backgroundColor:'rgba(34,23,46,0.80)',borderWidth:1,borderColor:'rgba(242,226,252,0.28)',borderTopColor:'rgba(255,255,255,0.46)',boxShadow:'0 16px 36px rgba(10,4,18,0.44), 0 3px 10px rgba(10,4,18,0.26)'},
-    glassLight:{overflow:'hidden',backgroundColor:'rgba(255,250,255,0.90)',borderWidth:1,borderColor:'rgba(145,108,168,0.24)',borderTopColor:'rgba(255,255,255,0.94)',boxShadow:'0 16px 38px rgba(42,20,58,0.16), 0 3px 10px rgba(42,20,58,0.09)'},
+    bubbleTitle:{fontSize:13,fontWeight:'900',letterSpacing:0.2,color:t.plum},
+    bubbleText:{fontSize:14,lineHeight:20,color:t.ink,fontWeight:'600'},
+    glassDark:{overflow:'hidden',backgroundColor:'rgba(34,23,46,0.80)',borderWidth:1,borderColor:'rgba(242,226,252,0.28)',borderTopColor:'rgba(255,255,255,0.46)',boxShadow:'0 4px 12px rgba(10,4,18,0.38)'},
+    glassLight:{overflow:'hidden',backgroundColor:'rgba(255,250,255,0.90)',borderWidth:1,borderColor:'rgba(145,108,168,0.24)',borderTopColor:'rgba(255,255,255,0.94)',boxShadow:'0 4px 12px rgba(42,20,58,0.14)'},
     glassSpecular:{position:'absolute',top:0,left:12,right:12,height:1},
     splashHost:{...StyleSheet.absoluteFill,zIndex:999,elevation:999,overflow:'hidden'},
     // Tactile Subject & Category Pills
-    duoPill:{minHeight:42,flexDirection:'row',alignItems:'center',gap:7,paddingHorizontal:11,paddingVertical:6,borderRadius:17,borderWidth:1.5,borderBottomWidth:4,alignSelf:'flex-start'},
+    duoPill:{minHeight:44,flexDirection:'row',alignItems:'center',gap:8,paddingHorizontal:12,paddingVertical:6,borderRadius:20,borderWidth:1.5,borderBottomWidth:5,alignSelf:'flex-start'},
     duoIconWell:{width:24,height:24,borderRadius:8,alignItems:'center',justifyContent:'center'},
     duoTitle:{fontSize:13,fontWeight:'800',letterSpacing:-0.1},
     duoBadge:{paddingHorizontal:7,paddingVertical:2,borderRadius:9},
     duoBadgeText:{fontSize:11,fontWeight:'800',fontVariant:['tabular-nums']},
-    catPill:{minHeight:38,flexDirection:'row',alignItems:'center',gap:6,paddingHorizontal:10,paddingVertical:5,borderRadius:15,borderWidth:1.5,borderBottomWidth:4,alignSelf:'flex-start'},
+    catPill:{minHeight:40,flexDirection:'row',alignItems:'center',gap:7,paddingHorizontal:11,paddingVertical:5,borderRadius:18,borderWidth:1.5,borderBottomWidth:5,alignSelf:'flex-start'},
     catIconWell:{width:22,height:22,borderRadius:7,alignItems:'center',justifyContent:'center'},
     themeBtn:{width:44,minHeight:44,alignItems:'center',justifyContent:'center',borderRadius:15,borderWidth:1.5,borderBottomWidth:4,borderColor:t.edge,borderBottomColor:t.btnLip,backgroundColor:t.paper}
   });
@@ -290,16 +305,20 @@ export const ThemeContext=createContext({
   s
 });
 
-export function ThemeProvider({mode='light',children}){
+export function ThemeProvider({mode='light',colors,children}){
   const m=mode==='dark'?'dark':'light';
   const val=useMemo(()=>({
     mode:m,
     dark:m==='dark',
-    c:themes[m],
-    s:THEMED_STYLES[m]
-  }),[m]);
+    c:colors||themes[m],
+    s:colors&&colors!==themes[m]?makeStyles(colors):THEMED_STYLES[m]
+  }),[m,colors]);
   return <ThemeContext.Provider value={val}>{children}</ThemeContext.Provider>;
 }
+
+// Renk seçici sürüklenirken üstteki kaydırma alanı kilitlenir; sayfa yukarı-aşağı kaymaz.
+export const ScrollLockContext=createContext({lock:()=>{},unlock:()=>{}});
+export function useScrollLock(){return useContext(ScrollLockContext);}
 
 export function useTheme(){
   return useContext(ThemeContext);
@@ -362,16 +381,13 @@ export function EntryMotion({motionKey,children,style}){
   </Animated.View>;
 }
 
+// Cam görünümü düz katmanlarla çizilir (örnek başına bir SVG yerine): okuyucuda onlarca örnek var.
 export function LiquidGlass({children,style,tone='dark',pointerEvents}){
-  const id='glass'+useId().replace(/[^a-zA-Z0-9_-]/g,'');
   const light=tone==='light';
   return <View pointerEvents={pointerEvents} style={[light?s.glassLight:s.glassDark,style]}>
     <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
-      <Svg width="100%" height="100%"><Defs><LinearGradient id={id} x1="0%" y1="0%" x2="100%" y2="100%">
-        <Stop offset="0" stopColor="#FFFFFF" stopOpacity={light?0.55:0.24}/>
-        <Stop offset="0.45" stopColor="#EAD8F6" stopOpacity={light?0.18:0.08}/>
-        <Stop offset="1" stopColor={light?'#F3EEFA':'#2A1B3B'} stopOpacity={light?0.24:0.18}/>
-      </LinearGradient></Defs><Rect width="100%" height="100%" fill={`url(#${id})`}/></Svg>
+      <View style={{position:'absolute',left:0,right:0,top:0,height:'55%',backgroundColor:light?'rgba(255,255,255,0.30)':'rgba(255,255,255,0.10)'}}/>
+      <View style={{position:'absolute',left:0,right:0,bottom:0,height:'35%',backgroundColor:light?'rgba(243,238,250,0.20)':'rgba(42,27,59,0.16)'}}/>
     </View>
     <View pointerEvents="none" style={[s.glassSpecular,{backgroundColor:light?'rgba(255,255,255,0.75)':'rgba(255,255,255,0.34)'}]}/>
     {children}
@@ -379,71 +395,36 @@ export function LiquidGlass({children,style,tone='dark',pointerEvents}){
 }
 
 export const DURI_NAME='Duri';
+export { Mascot };
 
-export function Mascot({size=58,mood='cheer',animate=true}){
-  const id='mascot'+useId().replace(/[^a-zA-Z0-9_-]/g,'');
-  const bob=useRef(new Animated.Value(0)).current;
-  const pop=useRef(new Animated.Value(animate?0.86:1)).current;
-
-  useEffect(()=>{
-    if(!animate)return;
-    Animated.spring(pop,{toValue:1,damping:14,stiffness:220,useNativeDriver:true,isInteraction:false}).start();
-    const loop=Animated.loop(Animated.sequence([
-      Animated.timing(bob,{toValue:-4,duration:1200,easing:Easing.inOut(Easing.sin),useNativeDriver:true,isInteraction:false}),
-      Animated.timing(bob,{toValue:0,duration:1200,easing:Easing.inOut(Easing.sin),useNativeDriver:true,isInteraction:false})
-    ]));
-    loop.start();
-    return ()=>loop.stop();
-  },[animate,bob,pop]);
-
-  const faceRotation=mood==='curious'?-8:0;
-  const pupilOffset=mood==='curious'?3:mood==='focus'?0:1;
-
-  return <Animated.View style={{width:size,height:size,transform:[{translateY:bob},{scale:pop}]}} accessible={false}>
-    <Svg width={size} height={size} viewBox="0 0 80 80" style={{transform:[{rotate:`${faceRotation}deg`}]}}>
-      <Defs>
-        <LinearGradient id={id} x1="0%" y1="0%" x2="100%" y2="100%">
-          <Stop offset="0" stopColor="#8B5CF6"/>
-          <Stop offset="1" stopColor="#4C1D95"/>
-        </LinearGradient>
-      </Defs>
-      <Ellipse cx="40" cy="74" rx="22" ry="4" fill="#4C1D95" fillOpacity="0.22"/>
-      <Path d="M18 27 L12 12 L29 19 Z" fill="#6D28D9"/>
-      <Path d="M62 27 L68 12 L51 19 Z" fill="#6D28D9"/>
-      <Circle cx="40" cy="44" r="27" fill={`url(#${id})`} stroke="#3B0764" strokeWidth="2"/>
-      <Ellipse cx="40" cy="54" rx="16" ry="13" fill="#FAF7F2"/>
-      <Circle cx="30" cy="36" r="10.5" fill="#F3EEFA" stroke="#4C1D95" strokeWidth="1.5"/>
-      <Circle cx="50" cy="36" r="10.5" fill="#F3EEFA" stroke="#4C1D95" strokeWidth="1.5"/>
-      <Path d="M39.5 36 H40.5" stroke="#F59E0B" strokeWidth="2.5" strokeLinecap="round"/>
-      <Circle cx="30" cy="36" r="9.5" fill="none" stroke="#F59E0B" strokeWidth="2"/>
-      <Circle cx="50" cy="36" r="9.5" fill="none" stroke="#F59E0B" strokeWidth="2"/>
-      {mood==='celebrate'?<>
-        <Path d="M26 36 Q30 31 34 36" fill="none" stroke="#291D35" strokeWidth="2.6" strokeLinecap="round"/>
-        <Path d="M46 36 Q50 31 54 36" fill="none" stroke="#291D35" strokeWidth="2.6" strokeLinecap="round"/>
-      </>:mood==='calm'?<>
-        <Path d="M26 35 Q30 39 34 35 M46 35 Q50 39 54 35" fill="none" stroke="#291D35" strokeWidth="2.6" strokeLinecap="round"/>
-      </>:<>
-        <Circle cx={30+pupilOffset} cy="36" r={mood==='curious'?4.7:4} fill="#291D35"/>
-        <Circle cx={50+pupilOffset} cy="36" r={mood==='curious'?4.7:4} fill="#291D35"/>
-        <Circle cx={31.5+pupilOffset} cy="34.5" r="1.5" fill="#FFFFFF"/>
-        <Circle cx={51.5+pupilOffset} cy="34.5" r="1.5" fill="#FFFFFF"/>
-      </>}
-      <Path d="M36 42 L44 42 L40 48 Z" fill="#F59E0B" stroke="#B45309" strokeWidth="1"/>
-      <Path d="M13 47 Q19 58 25 54" fill="none" stroke="#4C1D95" strokeWidth="4" strokeLinecap="round"/>
-      <Path d="M67 47 Q61 58 55 54" fill="none" stroke="#4C1D95" strokeWidth="4" strokeLinecap="round"/>
-      {(mood==='cheer'||mood==='celebrate')&&<Path d="M66 18 L68 23 L73 25 L68 27 L66 32 L64 27 L59 25 L64 23 Z" fill="#F59E0B"/>}
-    </Svg>
-  </Animated.View>;
+// Gizli sürpriz cümlesi: her harf ayrı renkte, yanında ışıltı. Normal cümlelerden hemen ayrılır.
+const EGG_COLORS=['#FF5C5C','#FF9600','#FFC83D','#58CC02','#1CB0F6','#7C3AED','#FF4FA3'];
+export function EggText({text,size=22}){
+  const chars=Array.from(text);
+  return <Text accessibilityLabel={text} style={{fontSize:size,fontWeight:'900',letterSpacing:0.5}}>
+    <Text style={{fontSize:size*0.8}}>{'✨ '}</Text>
+    {chars.map((ch,i)=><Text key={i} style={{color:EGG_COLORS[i%EGG_COLORS.length]}}>{ch}</Text>)}
+    <Text style={{fontSize:size*0.8}}>{' ✨'}</Text>
+  </Text>;
 }
 
-export function MascotBubble({message,mood='cheer',action}){
+export function MascotBubble({message,mood='cheer',action,animate=true}){
   const {s:ts}=useTheme();
+  const [greeting,setGreeting]=useState(null);
+  const [tapped,setTapped]=useState(null);
+  const greetingCurrent=greeting?.message===message;
+  useEffect(()=>{setGreeting(previous=>previous?.message===message?previous:null);setTapped(null);},[message]);
+  const shownMessage=tapped||message;
   return <View style={ts.mascotRow}>
-    <Mascot size={56} mood={mood}/>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${DURI_NAME}’yi selamla`}
+      onPress={()=>{haptic.pick();setTapped(tapLine());setGreeting({message});}} style={({pressed})=>pressed&&ts.pressed}>
+      <Mascot size={56} mood={mood} animate={animate} reactionKey={greetingCurrent?greeting:message}
+        gesture={greetingCurrent?'wave':mood==='celebrate'?'celebrate':'nod'}/>
+    </Pressable>
     <View style={ts.bubble}>
       <View style={ts.bubbleTail}/>
       <Text style={ts.bubbleTitle}>{DURI_NAME}</Text>
-      <Text style={ts.bubbleText}>{message}</Text>
+      {isEasterEgg(shownMessage)?<EggText text={shownMessage}/>:<Text style={ts.bubbleText}>{shownMessage}</Text>}
       {action}
     </View>
   </View>;
@@ -478,56 +459,7 @@ export function ProgressRing({size=96,stroke=9,progress=0,label='',sub=''}){
   </View>;
 }
 
-export function SetupArt({step=0}){
-  const {c:tc,s:ts}=useTheme();
-  const id='art'+useId().replace(/[^a-zA-Z0-9_-]/g,'');
-  return <View style={ts.setupArtWrap} pointerEvents="none" accessibilityElementsHidden>
-    <Svg width="100%" height="100%" viewBox="0 0 320 92">
-      <Defs>
-        <LinearGradient id={id} x1="0%" y1="0%" x2="100%" y2="100%">
-          <Stop offset="0" stopColor={tc.heroFrom}/>
-          <Stop offset="0.55" stopColor={tc.heroMid}/>
-          <Stop offset="1" stopColor={tc.heroTo}/>
-        </LinearGradient>
-      </Defs>
-      <Rect width="320" height="92" rx="22" fill={`url(#${id})`}/>
-      <Circle cx="268" cy="20" r="44" fill="#FFC59E" fillOpacity="0.18"/>
-      <Circle cx="290" cy="76" r="30" fill="#F3EEFA" fillOpacity="0.14"/>
-      {Array.from({length:6},(_,i)=><Path key={i} d={`M ${150+i*15} 102 Q ${215+i*10} 55 ${252+i*12} -10`} fill="none" stroke="#F3EEFA" strokeOpacity="0.16" strokeWidth="1.2"/>)}
-      {step==='theme'&&<>
-        <Rect x="206" y="14" width="46" height="62" rx="11" fill="#FAF7F2" stroke="#D5C3ED" strokeWidth="2" transform="rotate(-6 229 45)"/>
-        <Circle cx="229" cy="36" r="10" fill="#F59E0B"/>
-        <Rect x="242" y="18" width="46" height="62" rx="11" fill="#1E162B" stroke="#C084FC" strokeWidth="2" transform="rotate(6 265 49)"/>
-        <Path d="M268 34 A9 9 0 1 1 258 46 A7 7 0 0 0 268 34 Z" fill="#FFC59E"/>
-      </>}
-      {step===0&&<>
-        <Rect x="218" y="12" width="48" height="60" rx="11" fill="#FAF7F2" fillOpacity="0.94" transform="rotate(-7 242 42)"/>
-        <Rect x="234" y="18" width="48" height="60" rx="11" fill="#F3EEFA" fillOpacity="0.96" transform="rotate(6 258 48)"/>
-        <Path d="M248 40 H270 M248 50 H264 M248 60 H268" stroke="#6B21A8" strokeWidth="2.4" strokeLinecap="round"/>
-      </>}
-      {step===1&&<>
-        <Rect x="206" y="20" width="80" height="22" rx="11" fill="#FAF7F2" fillOpacity="0.94" transform="rotate(-5 246 31)"/>
-        <Rect x="216" y="48" width="78" height="22" rx="11" fill="#FFC59E" fillOpacity="0.96" transform="rotate(5 255 59)"/>
-        <Circle cx="224" cy="31" r="4" fill="#6B21A8"/>
-        <Circle cx="234" cy="59" r="4" fill="#4C1D95"/>
-      </>}
-      {step===2&&<>
-        <Circle cx="256" cy="46" r="28" fill="#FAF7F2" fillOpacity="0.18" stroke="#FFC59E" strokeWidth="3.5"/>
-        <Path d="M256 28 V46 L269 53" stroke="#FAF7F2" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/>
-        <Circle cx="256" cy="46" r="4" fill="#FFC59E"/>
-      </>}
-      {step===3&&<>
-        <Rect x="220" y="12" width="58" height="66" rx="11" fill="#FAF7F2" fillOpacity="0.96" transform="rotate(-4 249 45)"/>
-        <Rect x="220" y="12" width="11" height="66" rx="4" fill="#4C1D95" transform="rotate(-4 249 45)"/>
-        <Path d="M242 34 H268 M242 45 H264 M242 56 H258" stroke="#6B21A8" strokeWidth="2.4" strokeLinecap="round"/>
-        <Circle cx="276" cy="18" r="10" fill="#FFC59E"/>
-        <Path d="M271 18 L275 22 L282 14" stroke="#291D35" strokeWidth="2.2" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
-      </>}
-    </Svg>
-  </View>;
-}
-
-export function Button({title,onPress,primary,disabled,icon:Icon,quiet=false,style,selected,badge,hapticType='tap',textColor}){
+export function Button({title,onPress,primary,disabled,icon:Icon,quiet=false,style,selected,badge,hapticType='tap',textColor,size}){
   const {c:tc,s:ts}=useTheme();
   const [focus,setFocus]=useState(false);
   const color=textColor||(primary?'#FFFFFF':selected?tc.selectedInk:tc.plum);
@@ -543,10 +475,10 @@ export function Button({title,onPress,primary,disabled,icon:Icon,quiet=false,sty
 
   return <Pressable accessibilityRole="button" accessibilityState={{disabled:!!disabled,selected}} disabled={disabled} onPress={handlePress}
     onFocus={()=>setFocus(true)} onBlur={()=>setFocus(false)}
-    style={({pressed})=>[ts.button,quiet&&ts.quiet,primary&&ts.primary,chip&&ts.chip,selected&&ts.selected,style,focus&&ts.focus,disabled&&{opacity:.46},pressed&&(quiet?ts.pressedQuiet:ts.pressed)]}>
+    style={({pressed})=>[ts.button,quiet&&ts.quiet,primary&&ts.primary,chip&&ts.chip,selected&&ts.selected,style,focus&&ts.focus,disabled&&[{opacity:.5},!quiet&&ts.disabledLip],pressed&&!disabled&&(quiet?ts.pressedQuiet:ts.pressed)]}>
     {primary&&<SurfaceWash from={tc.plumBright} to={tc.plumEdge} strength={0.55} fade={0.9}/>}
-    {Icon&&<Icon size={16} color={color} strokeWidth={2.2}/>}
-    <Text style={[ts.btnText,{color}]}>{title}</Text>
+    {Icon&&<Icon size={size==='large'?19:16} color={color} strokeWidth={2.2}/>}
+    <Text style={[ts.btnText,size==='large'&&{fontSize:16,fontWeight:'900',letterSpacing:0.5,flexShrink:1},{color}]}>{title}</Text>
     {badge!==undefined&&badge!==''&&badge!==null&&<View style={[ts.btnBadge,{backgroundColor:primary?'rgba(255,255,255,0.22)':selected?tc.plumBright:tc.lavender}]}>
       <Text style={[ts.btnBadgeText,{color:primary||selected?'#FFFFFF':tc.plum}]}>{badge}</Text>
     </View>}
@@ -613,18 +545,24 @@ export function CategoryChip({tag='',title,selected=false,badge,added=false,onPr
   </Pressable>;
 }
 
-export function ThemeToggle({onToggle}){
+// Simge AKTİF temayı gösterir (açık: güneş, koyu: ay, Plus teması: kendi renginde nokta).
+// Dokunma sıradaki temaya geçirir; etiket hedefi söyler.
+export function ThemeToggle({onToggle,next,current}){
   const {c:tc,dark,s:ts}=useTheme();
   const spin=useRef(new Animated.Value(1)).current;
+  const nextMode=next?.mode??(dark?'light':'dark');
+  const activeMode=current?.mode??(dark?'dark':'light');
+  const label=next?.name?`${next.name} temasına geç`:nextMode==='light'?'Açık temaya geç':'Koyu temaya geç';
+  const activeDot=current?.id?(current.color||tc.plumBright):null;
 
   function trigger(){
     spin.setValue(0.84);
     Animated.spring(spin,{toValue:1,damping:12,stiffness:260,useNativeDriver:true}).start();
     haptic.theme();
-    onToggle?.(dark?'light':'dark');
+    onToggle?.(nextMode,next?.id);
   }
 
-  return <Pressable accessibilityRole="button" accessibilityLabel={dark?'Açık temaya geç':'Koyu temaya geç'}
+  return <Pressable accessibilityRole="button" accessibilityLabel={label}
     onPress={trigger}
     style={({pressed})=>[
       ts.themeBtn,
@@ -632,7 +570,9 @@ export function ThemeToggle({onToggle}){
       pressed&&ts.pressed
     ]}>
     <Animated.View style={{transform:[{scale:spin}]}}>
-      {dark?<Sun size={17} color={tc.apricot} strokeWidth={2.2}/>:<Moon size={16} color={tc.plum} strokeWidth={2.2}/>}
+      {activeDot?<View style={{width:17,height:17,borderRadius:9,borderWidth:1.5,borderColor:tc.plum,backgroundColor:activeDot}}/>
+        :activeMode==='light'?<Sun size={17} color={tc.apricot} strokeWidth={2.2}/>
+        :<Moon size={16} color={tc.plum} strokeWidth={2.2}/>}
     </Animated.View>
   </Pressable>;
 }
@@ -652,27 +592,25 @@ const BOOK_SILHOUETTE=[
 ];
 
 export function SplashPortal({onDone}){
-  const dims=useWindowDimensions();
-  const width=dims.width||400,height=dims.height||800;
+  const [bounds,setBounds]=useState(null);
+  const width=bounds?.width||0,height=bounds?.height||0;
   const S=Math.ceil(Math.max(width,height)*1.35);
-  const bookW=Math.min(240,Math.round(Math.min(width,height)*0.56));
-  const bookH=Math.round(bookW/1.4672);
-  const k=bookW/200;
+  const logoSize=Math.min(Platform.OS==='android'?192:224,Math.round(Math.min(width,height)*0.72));
+  const bookCenterY=height/2+logoSize*(SPLASH_LOGO_BOOK_CENTER-0.5);
+  const k=logoSize*SPLASH_LOGO_BOOK_WIDTH/200;
 
   const bookCoverOpacity=useRef(new Animated.Value(1)).current;
   const portalScale=useRef(new Animated.Value(1)).current;
   const portalOpacity=useRef(new Animated.Value(1)).current;
-  const [markLoaded,setMarkLoaded]=useState(false);
-  const [wordmarkLoaded,setWordmarkLoaded]=useState(false);
-  const [assetTimeout,setAssetTimeout]=useState(false);
-  const [laidOut,setLaidOut]=useState(false);
+  const [logoSource,setLogoSource]=useState(null);
+  const [logoStatus,setLogoStatus]=useState('loading');
+  const reducedMotion=useRef(true);
   const done=useRef(onDone);
   done.current=onDone;
-  // A 30-unit circle fits inside the centered silhouette. Scale it past the screen corners.
-  const revealScale=Math.max(2,Math.hypot(width,height)/(60*k)+1);
-  const targetScale=useRef(revealScale);
-  targetScale.current=revealScale;
-  const ready=laidOut&&((markLoaded&&wordmarkLoaded)||assetTimeout);
+  const targetScale=useRef(2);
+  // Keep the opening centered on the book even though the full lockup is centered on screen.
+  if(k>0)targetScale.current=Math.max(2,Math.hypot(width/2,Math.max(bookCenterY,height-bookCenterY))/(30*k)+1);
+  const laidOut=!!bounds;
 
   const {holePath,cutoutPath}=useMemo(()=>{
     const pts=BOOK_SILHOUETTE.map(([x,y])=>`${(x*k).toFixed(1)} ${(y*k).toFixed(1)}`);
@@ -682,55 +620,77 @@ export function SplashPortal({onDone}){
     return {holePath:inner,cutoutPath:`${outer} ${inner}`};
   },[S,k]);
 
+  function finishLogo(status){
+    setLogoStatus(current=>current==='loading'?status:current);
+  }
+
   useEffect(()=>{
-    const timer=setTimeout(()=>setAssetTimeout(true),850);
-    return ()=>clearTimeout(timer);
+    let active=true;
+    const timer=setTimeout(()=>finishLogo('failed'),1800);
+    preloadSplashLogo().then(source=>{if(active)setLogoSource(source);});
+    AccessibilityInfo.isReduceMotionEnabled().then(value=>{if(active)reducedMotion.current=value;}).catch(()=>{});
+    return ()=>{active=false;clearTimeout(timer);};
   },[]);
 
   useEffect(()=>{
-    if(!ready)return;
-    let active=true;
-    let transition;
+    if(!laidOut||logoStatus==='loading')return;
+    if(logoStatus==='failed'){
+      SplashScreen.hide();
+      done.current?.();
+      return;
+    }
+    let transition,nextFrame;
     const animate=(value,toValue,duration,easing=Easing.out(Easing.quad))=>
       Animated.timing(value,{toValue,duration,easing,useNativeDriver:true,isInteraction:false});
-    SplashScreen.hide();
-    AccessibilityInfo.isReduceMotionEnabled().catch(()=>false).then(reduced=>{
-      if(!active)return;
-      const reveal=reduced?animate(portalOpacity,0,180):Animated.sequence([
-        Animated.parallel([
-          animate(portalScale,0.92,150),
-          animate(bookCoverOpacity,0,220),
-        ]),
-        Animated.parallel([
-          animate(portalScale,targetScale.current,560,Easing.in(Easing.exp)),
-          Animated.sequence([Animated.delay(420),animate(portalOpacity,0,140)]),
-        ]),
-      ]);
-      transition=Animated.sequence([Animated.delay(950),reveal]);
-      transition.start(({finished})=>{if(active&&finished)done.current?.();});
+    const frame=requestAnimationFrame(()=>{
+      // Give the decoded logo a frame to paint before dismissing the native splash.
+      nextFrame=requestAnimationFrame(()=>{
+        SplashScreen.hide();
+        const reveal=reducedMotion.current?animate(portalOpacity,0,180):Animated.sequence([
+          Animated.parallel([
+            animate(portalScale,0.95,110),
+            animate(bookCoverOpacity,0,160),
+          ]),
+          Animated.parallel([
+            animate(portalScale,targetScale.current,470,Easing.in(Easing.exp)),
+            Animated.sequence([Animated.delay(335),animate(portalOpacity,0,135)]),
+          ]),
+        ]);
+        transition=Animated.sequence([Animated.delay(360),reveal]);
+        transition.start(({finished})=>{if(finished)done.current?.();});
+      });
     });
-    return ()=>{active=false;transition?.stop();};
-  },[ready,bookCoverOpacity,portalScale,portalOpacity]);
+    return ()=>{
+      cancelAnimationFrame(frame);
+      if(nextFrame!==undefined)cancelAnimationFrame(nextFrame);
+      transition?.stop();
+    };
+  },[laidOut,logoStatus,bookCoverOpacity,portalScale,portalOpacity]);
 
-  return <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={s.splashHost}
-    onLayout={({nativeEvent:{layout}})=>setLaidOut(layout.width>0&&layout.height>0)}>
-    <Animated.View style={{
-      width:S,height:S,left:(width-S)/2,top:(height-S)/2,position:'absolute',
+  return <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+    style={[s.splashHost,logoStatus!=='ready'&&{backgroundColor:SPLASH_BACKGROUND}]}
+    onLayout={({nativeEvent:{layout}})=>{
+      const {width,height}=layout;
+      if(width>0&&height>0)setBounds(current=>current?.width===width&&current.height===height?current:{width,height});
+    }}>
+    {laidOut&&<Animated.View style={{
+      width:S,height:S,left:(width-S)/2,top:bookCenterY-S/2,position:'absolute',
       alignItems:'center',justifyContent:'center',
       opacity:portalOpacity,transform:[{scale:portalScale}]
     }}>
       <Svg width={S} height={S} viewBox={`${-S/2} ${-S/2} ${S} ${S}`} style={StyleSheet.absoluteFill}>
-        <Path d={cutoutPath} fill="#6B21A8" fillRule="evenodd"/>
+        <Path d={cutoutPath} fill={SPLASH_BACKGROUND} fillRule="evenodd"/>
       </Svg>
       <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill,{alignItems:'center',justifyContent:'center',opacity:bookCoverOpacity}]}>
         <Svg width={S} height={S} viewBox={`${-S/2} ${-S/2} ${S} ${S}`} style={StyleSheet.absoluteFill}>
-          <Path d={holePath} fill="#6B21A8"/>
+          <Path d={holePath} fill={SPLASH_BACKGROUND}/>
         </Svg>
-        <Image source={require('../assets/book-mark.png')} fadeDuration={0} onLoadEnd={()=>setMarkLoaded(true)} style={{width:bookW,height:bookH}} resizeMode="contain"/>
-        <Image source={require('../assets/brand-wordmark.png')} fadeDuration={0} onLoadEnd={()=>setWordmarkLoaded(true)}
-          style={{position:'absolute',top:S/2+bookH/2+5,width:bookW*.8,height:bookW*.38,tintColor:'#FAF7F2'}} resizeMode="contain"/>
+        {logoSource&&logoStatus!=='failed'&&<Image source={logoSource} fadeDuration={0} resizeMode="contain"
+          onLoad={()=>finishLogo('ready')} onError={()=>finishLogo('failed')}
+          style={{position:'absolute',left:(S-logoSize)/2,top:S/2-logoSize*SPLASH_LOGO_BOOK_CENTER,
+            width:logoSize,height:logoSize,opacity:logoStatus==='ready'?1:0}}/>}
       </Animated.View>
-    </Animated.View>
+    </Animated.View>}
   </View>;
 }
 
@@ -759,7 +719,7 @@ export const COVER_THEMES=[
   {id:'amber',label:'Kehribar',from:'#FFFBEB',to:'#FDE68A',spine:'#B45309',ink:'#451A03',chip:'rgba(180,83,9,0.12)'}
 ];
 
-export function BookCoverVisual({book,height=176,fillWidth=false,capturing=false,style}){
+export const BookCoverVisual=React.memo(function BookCoverVisual({book,height=176,fillWidth=false,capturing=false,style}){
   const {c:tc,dark}=useTheme();
   const meta=subjectMeta(book?.subject||'',dark);
   const SubIcon=meta.Icon;
@@ -778,7 +738,7 @@ export function BookCoverVisual({book,height=176,fillWidth=false,capturing=false
     position:'relative'
   },style]}>
     {hasRealPdf?<>
-      <Image source={{uri:book.cover_uri}} style={StyleSheet.absoluteFill} resizeMode="contain"/>
+      <Image source={{uri:book.cover_uri}} style={StyleSheet.absoluteFill} resizeMode="contain" resizeMethod="resize" fadeDuration={0}/>
       <View pointerEvents="none" style={{position:'absolute',left:0,top:0,bottom:0,width:6,backgroundColor:meta.bar,opacity:0.9}}/>
       <View pointerEvents="none" style={{position:'absolute',left:6,top:0,bottom:0,width:1.5,backgroundColor:'rgba(0,0,0,0.16)'}}/>
     </>:<>
@@ -806,7 +766,7 @@ export function BookCoverVisual({book,height=176,fillWidth=false,capturing=false
       <Text style={{color:tc.apricot,fontSize:8.5,fontWeight:'800'}}>Kapak {book.cover_page}</Text>
     </View>}
   </View>;
-}
+});
 
 export function Cover({seed=0}){
   const {dark,s:ts}=useTheme();

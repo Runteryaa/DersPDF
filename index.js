@@ -1,5 +1,7 @@
 import { registerRootComponent } from 'expo';
 import * as SplashScreen from 'expo-splash-screen';
-import App from './mobile/App';
+import { preloadSplashLogo } from './mobile/splash-brand';
+
 SplashScreen.preventAutoHideAsync().catch(()=>{});
-registerRootComponent(App);
+preloadSplashLogo();
+registerRootComponent(require('./mobile/App').default);

@@ -10,6 +10,13 @@ db.execSync(`
   CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT);
   CREATE TABLE IF NOT EXISTS feedback (id INTEGER PRIMARY KEY, kind TEXT, message TEXT, created INTEGER);
   CREATE TABLE IF NOT EXISTS signatures (id TEXT PRIMARY KEY, data TEXT, created INTEGER);
+  CREATE TABLE IF NOT EXISTS questions (id TEXT PRIMARY KEY, book_id TEXT, page INTEGER, nx REAL, ny REAL, created INTEGER, solved INTEGER DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS duri_events (id INTEGER PRIMARY KEY, kind TEXT, data TEXT, at INTEGER);
+  CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, book_id TEXT, page INTEGER, title TEXT, base INTEGER, step INTEGER DEFAULT 0, due INTEGER, done INTEGER DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS scratch (book_id TEXT, page INTEGER, data TEXT, updated INTEGER, PRIMARY KEY (book_id, page));
+  CREATE TABLE IF NOT EXISTS duri_ledger (id INTEGER PRIMARY KEY, ref TEXT UNIQUE, kind TEXT, amount INTEGER, at INTEGER);
+  CREATE TABLE IF NOT EXISTS duri_items (id TEXT PRIMARY KEY, slot TEXT, equipped INTEGER DEFAULT 0, bought INTEGER);
+  CREATE TABLE IF NOT EXISTS exam_papers (id TEXT PRIMARY KEY, name TEXT, subject TEXT, minutes INTEGER, key TEXT, answers TEXT, status TEXT DEFAULT 'draft', started INTEGER, finished INTEGER, spent INTEGER DEFAULT 0, result TEXT, created INTEGER);
 `);
 
 function ensureColumn(table, col, def) {
@@ -20,6 +27,10 @@ function ensureColumn(table, col, def) {
 }
 
 ensureColumn('books', 'categorized', 'INTEGER DEFAULT 1');
+ensureColumn('sessions', 'book_id', "TEXT DEFAULT ''");
+ensureColumn('questions', 'solved_at', 'INTEGER DEFAULT 0');
+ensureColumn('questions', 'reason', "TEXT DEFAULT ''");
+ensureColumn('exam_papers', 'book_id', "TEXT DEFAULT ''");
 ensureColumn('books', 'rotations', "TEXT DEFAULT '{}'");
 ensureColumn('books', 'cover_uri', "TEXT DEFAULT ''");
 ensureColumn('books', 'cover_style', "TEXT DEFAULT 'pdf'");
@@ -27,6 +38,16 @@ ensureColumn('books', 'cover_page', 'INTEGER DEFAULT 1');
 ensureColumn('plan_goals', 'days', "TEXT DEFAULT ''");
 ensureColumn('plan_goals', 'reminder_enabled', 'INTEGER DEFAULT 1');
 ensureColumn('plan_goals', 'reminder_time', "TEXT DEFAULT '19:00'");
+
+// Dizinler sütunlar eklendikten sonra kurulur (eski veritabanlarında book_id sonradan eklenir).
+db.execSync(`
+  CREATE INDEX IF NOT EXISTS idx_sessions_end ON sessions ("end", start);
+  CREATE INDEX IF NOT EXISTS idx_sessions_book ON sessions (book_id);
+  CREATE INDEX IF NOT EXISTS idx_questions_book ON questions (book_id, solved);
+  CREATE INDEX IF NOT EXISTS idx_reviews_due ON reviews (done, due);
+  CREATE INDEX IF NOT EXISTS idx_duri_events_at ON duri_events (at);
+  CREATE INDEX IF NOT EXISTS idx_exams_book ON exam_papers (book_id, status);
+`);
 
 const existingPlans = db.getFirstSync('SELECT COUNT(*) AS n FROM plan_goals')?.n || 0;
 if (!existingPlans) {
@@ -139,9 +160,21 @@ function computeStreak(now = Date.now()) {
 
 export const fileFor = id => new File(Paths.document, id + '.pdf');
 
+export function restoreBookFile(id, uri) {
+  const destination = fileFor(id);
+  if (destination.exists) return;
+  try {
+    new File(uri).copySync(destination);
+    if (!destination.exists || !destination.size) throw Error('PDF dosyası kopyalanamadı.');
+  } catch (error) {
+    try { if (destination.exists) destination.delete(); } catch {}
+    throw error;
+  }
+}
+
 export function importBook(asset, subject, tag, counts, categorized = true) {
   const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-  new File(asset.uri).copy(fileFor(id));
+  restoreBookFile(id, asset.uri);
   try {
     db.withTransactionSync(() => {
       rememberCategories(subject, tag);
@@ -150,7 +183,10 @@ export function importBook(asset, subject, tag, counts, categorized = true) {
         id, asset.name, subject, tag, +counts, Date.now(), +categorized
       );
     });
-  } catch (e) { fileFor(id).delete(); throw e; }
+  } catch (e) {
+    try { fileFor(id).delete(); } catch {}
+    throw e;
+  }
 }
 
 export function moveBook(id, subject, tag, counts, categorized = true) {
@@ -185,8 +221,81 @@ export function renameBook(id, nextName) {
   db.runSync('UPDATE books SET name=? WHERE id=?', clean, id);
 }
 
+// Takıldığım sorular: çizimlerden ayrı tutulur, PDF dışa aktarımına girmez.
+// nx/ny: sayfa görünüm kutusuna göre 0–1 arası konum.
+export function addQuestion(bookId, page, nx, ny) {
+  const id = 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  db.runSync('INSERT INTO questions (id,book_id,page,nx,ny,created,solved) VALUES (?,?,?,?,?,?,0)', id, bookId, page, nx, ny, Date.now());
+  return id;
+}
+
+export function openQuestions(bookId = null) {
+  const scope = bookId ? 'AND q.book_id=?' : '';
+  const args = bookId ? [bookId] : [];
+  return db.getAllSync(
+    `SELECT q.id, q.book_id AS bookId, q.page, q.nx, q.ny, q.created, b.name, b.subject, COALESCE(b.tag,'') AS tag, b.counts
+     FROM questions q JOIN books b ON b.id = q.book_id
+     WHERE q.solved=0 ${scope} ORDER BY b.name COLLATE NOCASE, q.page, q.created`, ...args
+  );
+}
+
+// Takılma nedenleri (isteğe bağlı). Duri haftalık yorumunda ve özet kartlarında kullanılır.
+export const QUESTION_REASONS = [
+  { id: 'hesap', label: 'Hesap hatası' },
+  { id: 'bilgi', label: 'Bilgi eksiği' },
+  { id: 'sure', label: 'Süre yetmedi' },
+  { id: 'dikkat', label: 'Dikkatsizlik' },
+];
+
+export function solveQuestion(id, reason = '') {
+  const wasOpen = db.getFirstSync('SELECT solved FROM questions WHERE id=?', id)?.solved === 0;
+  if (wasOpen) awardPoints('q:' + id, 'question', 10);
+  db.runSync('UPDATE questions SET solved=1, solved_at=?, reason=? WHERE id=?', Date.now(), reason || '', id);
+  logDuriEvent('question_solved', { reason: reason || '' });
+}
+
+// Çözülen sorulardaki nedenlerin dağılımı (sinceMs'den beri).
+export function questionStats(sinceMs = 0) {
+  const solved = db.getAllSync("SELECT COALESCE(reason,'') AS reason, COUNT(*) AS n FROM questions WHERE solved=1 AND solved_at>=? GROUP BY COALESCE(reason,'')", sinceMs);
+  const open = db.getFirstSync('SELECT COUNT(*) AS n FROM questions WHERE solved=0')?.n || 0;
+  return { solved, open, solvedTotal: solved.reduce((a, r) => a + r.n, 0) };
+}
+
+// Duri'nin hafızası: küçük bir olay günlüğü. Kural tabanlı cümle seçimi bunu okur.
+export function logDuriEvent(kind, data = {}) {
+  try {
+    db.runSync('INSERT INTO duri_events (kind,data,at) VALUES (?,?,?)', kind, JSON.stringify(data), Date.now());
+    db.runSync('DELETE FROM duri_events WHERE at<?', Date.now() - 400 * 86400000);
+  } catch {}
+}
+
+export function duriMemory() {
+  const now = Date.now();
+  const day = 86400000;
+  const last = db.getFirstSync('SELECT MAX(end) AS t FROM sessions')?.t || 0;
+  const weekAgo = now - 7 * day;
+  const week = db.getAllSync('SELECT subject, SUM(end-start) AS ms FROM sessions WHERE end>? GROUP BY subject ORDER BY ms DESC', weekAgo);
+  const goalSubjects = db.getAllSync("SELECT DISTINCT subject FROM plan_goals WHERE subject<>'+' AND minutes>0").map(r => r.subject);
+  const recent = new Set(db.getAllSync('SELECT DISTINCT subject FROM sessions WHERE end>?', now - 3 * day).map(r => r.subject));
+  const neglected = goalSubjects.filter(s => !recent.has(s));
+  const reasons = questionStats(weekAgo);
+  const topReason = reasons.solved.filter(r => r.reason).sort((a, b) => b.n - a.n)[0] || null;
+  const topBook = db.getFirstSync(
+    "SELECT b.name AS name, SUM(s.end-s.start) AS ms FROM sessions s JOIN books b ON b.id=s.book_id WHERE s.end>? AND s.book_id<>'' GROUP BY s.book_id ORDER BY ms DESC LIMIT 1", weekAgo);
+  return {
+    daysSinceStudy: last ? Math.floor((now - last) / day) : null,
+    neglected,
+    openQuestions: reasons.open,
+    solvedThisWeek: reasons.solvedTotal,
+    topReason: topReason ? topReason.reason : null,
+    weekSubjects: week,
+    topBook: topBook?.name || null,
+  };
+}
+
 export function deleteBook(id) {
   const row = db.getFirstSync('SELECT cover_uri FROM books WHERE id=?', id);
+  db.runSync('DELETE FROM questions WHERE book_id=?', id);
   db.runSync('DELETE FROM books WHERE id=?', id);
   try { fileFor(id).delete(); } catch {}
   if (row?.cover_uri && String(row.cover_uri).startsWith('file://')) {
@@ -258,6 +367,7 @@ export function dashboard() {
     recentSessions,
     subjects,
     planSubjects: getPref('planSubjects', null),
+    studyProfile: getPref('studyProfile', null),
     tags,
     onboarded,
     settings,
@@ -276,6 +386,7 @@ export function readerState(id) {
 
 export const savePage = (id, page) => db.runSync('UPDATE books SET page=? WHERE id=?', page, id);
 export const saveInk = (id, ink) => db.runSync('UPDATE books SET ink=? WHERE id=?', JSON.stringify(ink), id);
+export const saveInkRaw = (id, json) => db.runSync('UPDATE books SET ink=? WHERE id=?', json, id);
 export const saveRotations = (id, rotations) => db.runSync('UPDATE books SET rotations=? WHERE id=?', JSON.stringify(rotations), id);
 
 export function setGoal(subject, minutes, tag = '', days = null, reminderEnabled = true, reminderTime = '19:00') {
@@ -295,10 +406,12 @@ export function removeGoal(subject, tag = '') {
   if (!cleanTag) db.runSync('DELETE FROM goals WHERE subject=?', subject);
 }
 
-export function saveSetup({ subjects, customSubjects, plans }) {
+export function saveSetup({ subjects, customSubjects, plans, profile, pendingTags=[] }) {
   db.withTransactionSync(() => {
     const selected = [...new Set(subjects.map(v => v.trim()).filter(Boolean))];
     setPref('planSubjects', selected);
+    if (profile) setPref('studyProfile', profile);
+    for (const tag of pendingTags) rememberCategories('', tag);
     for (const subject of customSubjects) rememberCategories(subject, '');
     for (const subject of selected) {
       rememberCategories(subject, '');
@@ -314,6 +427,18 @@ export function saveSetup({ subjects, customSubjects, plans }) {
   });
 }
 
+// Kitabın yer imleri (sayfa numaraları) kitap başına tutulur.
+export function bookmarksFor(bookId) {
+  const list = getPref('bm:' + bookId, []);
+  return Array.isArray(list) ? list : [];
+}
+export function toggleBookmark(bookId, page) {
+  const current = bookmarksFor(bookId);
+  const next = current.includes(page) ? current.filter(p => p !== page) : [...current, page].sort((a, b) => a - b);
+  setPref('bm:' + bookId, next);
+  return next;
+}
+
 export function saveSettings(next) {
   const curr = { ...DEFAULT_SETTINGS, ...getPref('settings', DEFAULT_SETTINGS) };
   setPref('settings', { ...curr, ...next });
@@ -327,9 +452,9 @@ export function saveFeedback(kind, message) {
   db.runSync('INSERT INTO feedback (kind,message,created) VALUES (?,?,?)', kind || 'Öneri', clean, Date.now());
 }
 
-export function startSession(subject, tag, startOverride = null) {
+export function startSession(subject, tag, startOverride = null, bookId = '') {
   const start = startOverride || Date.now();
-  const row = db.runSync('INSERT INTO sessions (subject,tag,start,end) VALUES (?,?,?,?)', subject, tag, start, Date.now());
+  const row = db.runSync('INSERT INTO sessions (subject,tag,start,end,book_id) VALUES (?,?,?,?,?)', subject, tag, start, Date.now(), bookId || '');
   return { id: row.lastInsertRowId, start };
 }
 
@@ -337,10 +462,10 @@ export const checkpoint = id => db.runSync('UPDATE sessions SET end=? WHERE id=?
 export const checkpointAt = (id, endMs) => db.runSync('UPDATE sessions SET end=? WHERE id=?', endMs, id);
 export const cancelSession = id => db.runSync('DELETE FROM sessions WHERE id=?', id);
 
-export function creditSession(subject, tag, durationMs) {
+export function creditSession(subject, tag, durationMs, bookId = '') {
   const end = Date.now();
   const start = Math.max(0, end - Math.max(0, durationMs));
-  db.runSync('INSERT INTO sessions (subject,tag,start,end) VALUES (?,?,?,?)', subject, tag || '', start, end);
+  db.runSync('INSERT INTO sessions (subject,tag,start,end,book_id) VALUES (?,?,?,?,?)', subject, tag || '', start, end, bookId || '');
 }
 
 export function listSignatures() {
@@ -356,4 +481,192 @@ export function saveSignature(strokes) {
 
 export function deleteSignature(id) {
   db.runSync('DELETE FROM signatures WHERE id=?', id);
+}
+
+// ---- Akıllı tekrar: 1, 3, 7, 14 gün sonra hatırlatma ----
+export const REVIEW_STEPS_DAYS = [1, 3, 7, 14];
+const DAY_MS = 86400000;
+
+export function addReviewTopic(bookId, page, title, firstInDays = REVIEW_STEPS_DAYS[0]) {
+  const id = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const base = Date.now();
+  db.runSync('INSERT INTO reviews (id,book_id,page,title,base,step,due,done) VALUES (?,?,?,?,?,0,?,0)',
+    id, bookId, page, title || '', base, base + firstInDays * DAY_MS);
+  logDuriEvent('review_planned', { page });
+  return id;
+}
+
+export function listReviews() {
+  return db.getAllSync(
+    `SELECT r.id, r.book_id AS bookId, r.page, r.title, r.step, r.due, b.name, b.subject, COALESCE(b.tag,'') AS tag, b.counts
+     FROM reviews r JOIN books b ON b.id=r.book_id WHERE r.done=0 ORDER BY r.due`);
+}
+
+export function activeReviewCount() {
+  return db.getFirstSync('SELECT COUNT(*) AS n FROM reviews WHERE done=0')?.n || 0;
+}
+
+// Tekrar yapıldı: bir sonraki aralığa geç. Son adımdan sonra konu tamamlanır.
+export function completeReviewStep(id) {
+  const row = db.getFirstSync('SELECT base, step FROM reviews WHERE id=?', id);
+  if (!row) return null;
+  const next = row.step + 1;
+  awardPoints('review:' + id + ':' + next, 'review', 5);
+  if (next >= REVIEW_STEPS_DAYS.length) {
+    db.runSync('UPDATE reviews SET step=?, done=1 WHERE id=?', next, id);
+    return null;
+  }
+  const due = row.base + REVIEW_STEPS_DAYS[next] * DAY_MS;
+  db.runSync('UPDATE reviews SET step=?, due=? WHERE id=?', next, Math.max(due, Date.now() + 3600000), id);
+  return due;
+}
+
+export const removeReview = id => db.runSync('DELETE FROM reviews WHERE id=?', id);
+
+// ---- Karalama alanı: kitap ve sayfaya bağlı ----
+export function getScratch(bookId, page) {
+  const row = db.getFirstSync('SELECT data FROM scratch WHERE book_id=? AND page=?', bookId, page);
+  if (!row) return null;
+  try { return JSON.parse(row.data); } catch { return null; }
+}
+
+export function saveScratch(bookId, page, data) {
+  if (!data || !data.strokes || !data.strokes.length) {
+    db.runSync('DELETE FROM scratch WHERE book_id=? AND page=?', bookId, page);
+    return;
+  }
+  db.runSync('INSERT OR REPLACE INTO scratch (book_id,page,data,updated) VALUES (?,?,?,?)', bookId, page, JSON.stringify(data), Date.now());
+}
+
+export const scratchPages = bookId =>
+  db.getAllSync('SELECT page FROM scratch WHERE book_id=? ORDER BY page', bookId).map(r => r.page);
+
+// ---- Deneme sınavı ----
+// key: [{a:'A', s:'Matematik'}, ...] her soru için doğru cevap ve ders.
+// minutes=0: süresiz (kronometre). bookId: denemenin bağlı olduğu PDF.
+export function createExam({ name, minutes, key, bookId = '' }) {
+  const id = 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  db.runSync("INSERT INTO exam_papers (id,name,subject,minutes,key,answers,status,created,book_id) VALUES (?,?,?,?,?,?,'draft',?,?)",
+    id, name, '', minutes, JSON.stringify(key), JSON.stringify({}), Date.now(), bookId);
+  return id;
+}
+
+function parseExam(row) {
+  if (!row) return null;
+  const parse = (v, d) => { try { return JSON.parse(v); } catch { return d; } };
+  return { ...row, key: parse(row.key, []), answers: parse(row.answers, {}), result: parse(row.result, null) };
+}
+
+export const runningExamForBook = bookId =>
+  parseExam(db.getFirstSync("SELECT * FROM exam_papers WHERE book_id=? AND status='running' ORDER BY started DESC", bookId));
+export const listExams = () => db.getAllSync('SELECT * FROM exam_papers ORDER BY created DESC').map(parseExam);
+export const getExam = id => parseExam(db.getFirstSync('SELECT * FROM exam_papers WHERE id=?', id));
+export const deleteExam = id => db.runSync('DELETE FROM exam_papers WHERE id=?', id);
+
+export function startExam(id) {
+  db.runSync("UPDATE exam_papers SET status='running', started=? WHERE id=?", Date.now(), id);
+}
+
+export function saveExamKey(id, key) {
+  db.runSync('UPDATE exam_papers SET key=? WHERE id=?', JSON.stringify(key), id);
+}
+
+export function saveExamAnswers(id, answers) {
+  db.runSync('UPDATE exam_papers SET answers=? WHERE id=?', JSON.stringify(answers), id);
+}
+
+// Puan: 4 yanlış 1 doğruyu götürür (YKS/LGS biçimi). Ders bazında döker.
+export function scoreExam(key, answers) {
+  const bySubject = {};
+  let correct = 0, wrong = 0, blank = 0;
+  key.forEach((k, i) => {
+    const subject = k.s || 'Genel';
+    const row = bySubject[subject] || (bySubject[subject] = { subject, correct: 0, wrong: 0, blank: 0 });
+    if (!k.a) return; // Anahtarı girilmemiş soru net hesabına girmez
+    const given = answers[i];
+    if (!given) { blank++; row.blank++; }
+    else if (given === k.a) { correct++; row.correct++; }
+    else { wrong++; row.wrong++; }
+  });
+  return { correct, wrong, blank, net: Math.round((correct - wrong / 4) * 100) / 100, subjects: Object.values(bySubject) };
+}
+
+export function finishExam(id) {
+  const exam = getExam(id);
+  if (!exam) return null;
+  const spent = exam.started ? Math.max(0, Date.now() - exam.started) : 0;
+  const result = scoreExam(exam.key, exam.answers);
+  db.runSync("UPDATE exam_papers SET status='done', finished=?, spent=?, result=? WHERE id=?", Date.now(), spent, JSON.stringify(result), id);
+  logDuriEvent('exam_done', { net: result.net });
+  awardPoints('exam:' + id, 'exam', 15);
+  return result;
+}
+
+// Bitmiş denemelerin ders bazlı toplamı.
+export function examSubjectStats() {
+  const totals = {};
+  for (const e of listExams()) {
+    if (e.status !== 'done' || !e.result) continue;
+    for (const r of e.result.subjects) {
+      const t = totals[r.subject] || (totals[r.subject] = { subject: r.subject, correct: 0, wrong: 0, blank: 0, exams: 0 });
+      t.correct += r.correct; t.wrong += r.wrong; t.blank += r.blank; t.exams += 1;
+    }
+  }
+  return Object.values(totals);
+}
+
+// ---- Aylık ve yıllık özet ----
+export function recapData(sinceMs, untilMs = Date.now()) {
+  const sessions = db.getAllSync('SELECT subject, book_id AS bookId, start, end FROM sessions WHERE end>? AND start<?', sinceMs, untilMs);
+  let total = 0;
+  const bySubject = {}, byBook = {}, byHour = new Array(24).fill(0), days = new Set();
+  for (const s of sessions) {
+    const a = Math.max(s.start, sinceMs), b = Math.min(s.end, untilMs);
+    const ms = Math.max(0, b - a);
+    if (!ms) continue;
+    total += ms;
+    bySubject[s.subject] = (bySubject[s.subject] || 0) + ms;
+    if (s.bookId) byBook[s.bookId] = (byBook[s.bookId] || 0) + ms;
+    days.add(new Date(a).toDateString());
+    // Saat dağılımını oturum boyunca saatlik dilimlere böl
+    let t = a;
+    while (t < b) {
+      const next = Math.min(b, new Date(new Date(t).setMinutes(60, 0, 0)).getTime() || b);
+      byHour[new Date(t).getHours()] += next - t;
+      t = next > t ? next : b;
+    }
+  }
+  const topSubject = Object.entries(bySubject).sort((x, y) => y[1] - x[1])[0] || null;
+  const topBookId = Object.entries(byBook).sort((x, y) => y[1] - x[1])[0]?.[0] || null;
+  const topBook = topBookId ? db.getFirstSync('SELECT name FROM books WHERE id=?', topBookId)?.name || null : null;
+  const bestHour = byHour.some(v => v > 0) ? byHour.indexOf(Math.max(...byHour)) : null;
+  const solved = db.getFirstSync('SELECT COUNT(*) AS n FROM questions WHERE solved=1 AND solved_at>=? AND solved_at<?', sinceMs, untilMs)?.n || 0;
+  return { totalMs: total, activeDays: days.size, topSubject: topSubject ? { name: topSubject[0], ms: topSubject[1] } : null, topBook, bestHour, solved };
+}
+
+// ---- Duri puanı ve odası ----
+// Çalışılan her dakika 1 puan (oturumlardan türetilir); olay puanları kalıcı deftere yazılır (aynı olay iki kez sayılmaz).
+export function awardPoints(ref, kind, amount) {
+  db.runSync('INSERT OR IGNORE INTO duri_ledger (ref,kind,amount,at) VALUES (?,?,?,?)', ref, kind, amount, Date.now());
+}
+
+export function duriPoints() {
+  const studyMs = db.getFirstSync('SELECT COALESCE(SUM(MAX(0,end-start)),0) AS ms FROM sessions')?.ms || 0;
+  const ledger = db.getFirstSync('SELECT COALESCE(SUM(amount),0) AS n FROM duri_ledger')?.n || 0;
+  return Math.max(0, Math.floor(studyMs / 60000) + ledger);
+}
+
+export const duriItems = () => db.getAllSync('SELECT id, slot, equipped FROM duri_items');
+
+export function buyDuriItem(id, slot, price) {
+  if (db.getFirstSync('SELECT id FROM duri_items WHERE id=?', id)) return false;
+  if (duriPoints() < price) return false;
+  awardPoints('buy:' + id, 'buy', -price);
+  db.runSync('INSERT INTO duri_items (id,slot,equipped,bought) VALUES (?,?,0,?)', id, slot, Date.now());
+  return true;
+}
+
+export function equipDuriItem(id, slot, on) {
+  if (on) db.runSync('UPDATE duri_items SET equipped=0 WHERE slot=?', slot);
+  db.runSync('UPDATE duri_items SET equipped=? WHERE id=?', on ? 1 : 0, id);
 }

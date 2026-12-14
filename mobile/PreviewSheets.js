@@ -1,6 +1,5 @@
-import React,{useEffect,useMemo,useRef,useState} from 'react';
-import { FlatList, Image, KeyboardAvoidingView, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import Svg,{Path} from 'react-native-svg';
+import React,{useEffect,useRef,useState} from 'react';
+import { FlatList, Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Button, EntryMotion, LiquidGlass, c, s } from './ui';
 import { FONT_FAMILIES, NOTE_COLORS, SHAPE_COLORS } from './preview-model';
 import { AlignCenter, AlignLeft, AlignRight, Bold, BookOpen, Check, FileText, Info, Italic, ListTree, Minus, Plus, Search, Trash2, Underline, X } from 'lucide-react-native';
@@ -111,177 +110,105 @@ export function SidebarDrawer({
   </View>;
 }
 
+function AnnotationEditor({title,input,onCancel,onDelete,onSave,disabled,children}){
+  const focusTimer=useRef(null);
+  useEffect(()=>()=>clearTimeout(focusTimer.current),[]);
+  function focusInput(){
+    if(!input)return;
+    if(Platform.OS==='android'){
+      // Wait for the dialog window to take focus before requesting the keyboard.
+      focusTimer.current=setTimeout(()=>input.current?.focus(),300);
+    }else input.current?.focus();
+  }
+  return <Modal transparent animationType="fade" presentationStyle="overFullScreen"
+    supportedOrientations={['portrait','portrait-upside-down','landscape-left','landscape-right']}
+    hardwareAccelerated onRequestClose={onCancel} onShow={focusInput}>
+    <KeyboardAvoidingView behavior={Platform.OS==='ios'?'padding':undefined} style={st.modalBackdrop}>
+      <View style={st.modalCard} accessibilityViewIsModal>
+        <View style={st.modalHead}>
+          <Text accessibilityRole="header" style={s.field}>{title}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Vazgeç" onPress={onCancel} style={st.modalClose}>
+            <X size={18} color={c.plum}/>
+          </Pressable>
+        </View>
+        <ScrollView style={st.modalFields} contentContainerStyle={st.modalContent}
+          keyboardShouldPersistTaps="always" keyboardDismissMode="none">
+          {children}
+        </ScrollView>
+        <View style={st.modalActions}>
+          {onDelete&&<Button title="Sil" icon={Trash2} quiet onPress={onDelete}/>}
+          <Button title="Kaydet" icon={Check} primary disabled={disabled} onPress={onSave}/>
+        </View>
+      </View>
+    </KeyboardAvoidingView>
+  </Modal>;
+}
+
+function AnnotationColors({choices,selected,onSelect}){
+  return <View style={s.row}>
+    {choices.map(({hex,label})=><Pressable key={hex} accessibilityRole="button" accessibilityLabel={label}
+      accessibilityState={{selected:hex===selected}} onPress={()=>onSelect(hex)} style={[st.swatch,hex===selected&&st.swatchSel]}>
+      <View style={[st.swatchDot,{backgroundColor:hex==='transparent'?'#FFFFFF':hex,borderStyle:hex==='transparent'?'dashed':'solid'}]}/>
+    </Pressable>)}
+  </View>;
+}
+
+function FormatButton({icon:Icon,label,selected,onPress}){
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{selected}}
+    onPress={onPress} style={[st.miniBtn,selected&&st.miniBtnSel]}><Icon size={17} color={c.plum}/></Pressable>;
+}
+
+const TEXT_BACKGROUNDS=[
+  {hex:'transparent',label:'Şeffaf'},{hex:'#fffdf7',label:'Krem'},
+  {hex:'#f3eefa',label:'Lavanta'},{hex:'#fef08a',label:'Sarı'},{hex:'#dbeafe',label:'Mavi'},
+];
+
 export function TextBoxModal({draftItem,onSave,onCancel,onDelete}){
-  const [text,setText]=useState(draftItem?.text||'');
-  const [color,setColor]=useState(draftItem?.color||'#1f1b24');
-  const [bg,setBg]=useState(draftItem?.bg||'#fffdf7');
-  const [fontSize,setFontSize]=useState(draftItem?.fontSize||15);
-  const [fontFamily,setFontFamily]=useState(draftItem?.fontFamily||'sans');
-  const [align,setAlign]=useState(draftItem?.align||'left');
-  const [bold,setBold]=useState(!!draftItem?.bold);
-  const [italic,setItalic]=useState(!!draftItem?.italic);
-  const [underline,setUnderline]=useState(!!draftItem?.underline);
-
-  return <View style={st.modalBackdrop}>
-    <KeyboardAvoidingView behavior={Platform.OS==='ios'?'padding':undefined} style={{width:'100%',maxWidth:460}}>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={st.modalCard}>
-        <View style={st.modalHead}>
-          <Text style={s.field}>Metin Kutusu</Text>
-          <Pressable onPress={onCancel} style={st.modalClose}><X size={18} color={c.plum}/></Pressable>
-        </View>
-        <TextInput style={[s.input,{minHeight:92,textAlignVertical:'top',color,backgroundColor:bg==='transparent'?'#FFFFFF':bg,fontSize:Math.min(22,fontSize),fontWeight:bold?'700':'400',fontStyle:italic?'italic':'normal',textAlign:align}]}
-          multiline autoFocus placeholder="Metin yazın…" placeholderTextColor={c.muted} value={text} onChangeText={setText}/>
-
-        <Text style={s.meta}>Metin Rengi</Text>
-        <View style={s.row}>
-          {SHAPE_COLORS.filter(x=>x.hex!=='transparent').map(sw=><Pressable key={sw.hex} onPress={()=>setColor(sw.hex)} style={[st.swatch,color===sw.hex&&st.swatchSel]}>
-            <View style={[st.swatchDot,{backgroundColor:sw.hex}]}/>
-          </Pressable>)}
-        </View>
-
-        <Text style={s.meta}>Kutu Arka Planı</Text>
-        <View style={s.row}>
-          {['transparent','#fffdf7','#f3eefa','#fef08a','#dbeafe'].map(b=><Pressable key={b} onPress={()=>setBg(b)} style={[st.swatch,bg===b&&st.swatchSel]}>
-            <View style={[st.swatchDot,{backgroundColor:b==='transparent'?'#FFFFFF':b,borderStyle:b==='transparent'?'dashed':'solid'}]}/>
-          </Pressable>)}
-        </View>
-
-        <View style={s.between}>
-          <View style={s.row}>
-            <Pressable onPress={()=>setFontSize(v=>Math.max(10,v-2))} style={st.miniBtn}><Minus size={15} color={c.plum}/></Pressable>
-            <Text style={s.field}>{fontSize} pt</Text>
-            <Pressable onPress={()=>setFontSize(v=>Math.min(36,v+2))} style={st.miniBtn}><Plus size={15} color={c.plum}/></Pressable>
-          </View>
-          <View style={s.row}>
-            <Pressable onPress={()=>setBold(v=>!v)} style={[st.miniBtn,bold&&st.miniBtnSel]}><Bold size={15} color={c.plum}/></Pressable>
-            <Pressable onPress={()=>setItalic(v=>!v)} style={[st.miniBtn,italic&&st.miniBtnSel]}><Italic size={15} color={c.plum}/></Pressable>
-            <Pressable onPress={()=>setUnderline(v=>!v)} style={[st.miniBtn,underline&&st.miniBtnSel]}><Underline size={15} color={c.plum}/></Pressable>
-          </View>
-        </View>
-
-        <View style={s.between}>
-          <View style={s.row}>
-            {FONT_FAMILIES.map(f=><Button key={f.id} title={f.label} selected={fontFamily===f.id} onPress={()=>setFontFamily(f.id)}/>)}
-          </View>
-          <View style={s.row}>
-            {[['left',AlignLeft],['center',AlignCenter],['right',AlignRight]].map(([al,Ic])=><Pressable key={al} onPress={()=>setAlign(al)} style={[st.miniBtn,align===al&&st.miniBtnSel]}><Ic size={15} color={c.plum}/></Pressable>)}
-          </View>
-        </View>
-
-        <View style={st.modalActions}>
-          {!!onDelete&&<Button title="Sil" icon={Trash2} quiet onPress={onDelete}/>}
-          <Button title="Vazgeç" quiet onPress={onCancel}/>
-          <Button title="Uygula" icon={Check} primary onPress={()=>onSave({...draftItem,text:text.trim()||'Metin',color,bg,fontSize,fontFamily,align,bold,italic,underline})}/>
-        </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
-  </View>;
+  const input=useRef(null);
+  const [draft,setDraft]=useState(()=>({text:'',color:'#1f1b24',bg:'#fffdf7',fontSize:15,fontFamily:'sans',align:'left',...draftItem}));
+  const [format,setFormat]=useState(false);
+  const update=patch=>setDraft(prev=>({...prev,...patch}));
+  const {text,color,bg,fontSize,fontFamily,align,bold,italic,underline}=draft;
+  return <AnnotationEditor title="Metin kutusu" input={input} onCancel={onCancel} onDelete={onDelete}
+    disabled={!text?.trim()} onSave={()=>onSave(draft)}>
+    <TextInput ref={input} accessibilityLabel="PDF metni" style={[s.input,st.annotationInput,{
+      color,backgroundColor:bg==='transparent'?(String(color).toLowerCase()==='#ffffff'?'#241d30':'#FFFFFF'):bg,
+      fontSize:Math.min(22,fontSize),fontWeight:bold?'700':'400',fontStyle:italic?'italic':'normal',textAlign:align,
+      textDecorationLine:underline?'underline':'none',fontFamily:fontFamily==='mono'?'monospace':fontFamily==='serif'?Platform.select({ios:'Georgia',default:'serif'}):undefined,
+    }]} multiline disableFullscreenUI placeholder="PDF’ye yaz…" placeholderTextColor={c.muted} value={text} onChangeText={value=>update({text:value})}/>
+    <Button title={format?'Biçimi gizle':'Metni biçimlendir'} quiet selected={format} onPress={()=>setFormat(value=>!value)}/>
+    {format&&<>
+      <View style={s.row}>
+        <FormatButton icon={Minus} label="Yazıyı küçült" onPress={()=>update({fontSize:Math.max(10,fontSize-2)})}/>
+        <Text style={s.field}>{fontSize} pt</Text>
+        <FormatButton icon={Plus} label="Yazıyı büyüt" onPress={()=>update({fontSize:Math.min(36,fontSize+2)})}/>
+        <FormatButton icon={Bold} label="Kalın" selected={!!bold} onPress={()=>update({bold:!bold})}/>
+        <FormatButton icon={Italic} label="İtalik" selected={!!italic} onPress={()=>update({italic:!italic})}/>
+        <FormatButton icon={Underline} label="Altı çizili" selected={!!underline} onPress={()=>update({underline:!underline})}/>
+      </View>
+      <View style={s.row}>
+        {[['left','Sola hizala',AlignLeft],['center','Ortala',AlignCenter],['right','Sağa hizala',AlignRight]].map(([value,label,icon])=>
+          <FormatButton key={value} icon={icon} label={label} selected={value===align} onPress={()=>update({align:value})}/>)}
+        {FONT_FAMILIES.map(font=><Button key={font.id} title={font.label} selected={fontFamily===font.id} onPress={()=>update({fontFamily:font.id})}/>)}
+      </View>
+      <Text style={s.meta}>Yazı rengi</Text>
+      <AnnotationColors choices={SHAPE_COLORS.filter(choice=>choice.hex!=='transparent')} selected={color} onSelect={value=>update({color:value})}/>
+      <Text style={s.meta}>Kutu zemini</Text>
+      <AnnotationColors choices={TEXT_BACKGROUNDS} selected={bg} onSelect={value=>update({bg:value})}/>
+    </>}
+  </AnnotationEditor>;
 }
 
-export function NoteModal({draftItem,onSave,onCancel,onDelete}){
-  const [text,setText]=useState(draftItem?.text||'');
-  const [color,setColor]=useState(draftItem?.color||'#fef08a');
-  return <View style={st.modalBackdrop}>
-    <KeyboardAvoidingView behavior={Platform.OS==='ios'?'padding':undefined} style={{width:'100%',maxWidth:420}}>
-      <View style={st.modalCard}>
-        <View style={st.modalHead}>
-          <Text style={s.field}>Yapışkan Not</Text>
-          <Pressable onPress={onCancel} style={st.modalClose}><X size={18} color={c.plum}/></Pressable>
-        </View>
-        <TextInput style={[s.input,{minHeight:100,textAlignVertical:'top',backgroundColor:color}]} multiline autoFocus placeholder="Notunuzu yazın…" placeholderTextColor={c.muted} value={text} onChangeText={setText}/>
-        <View style={s.row}>
-          {NOTE_COLORS.map(sw=><Pressable key={sw.hex} onPress={()=>setColor(sw.hex)} style={[st.swatch,color===sw.hex&&st.swatchSel]}>
-            <View style={[st.swatchDot,{backgroundColor:sw.hex}]}/>
-          </Pressable>)}
-        </View>
-        <View style={st.modalActions}>
-          {!!onDelete&&<Button title="Sil" icon={Trash2} quiet onPress={onDelete}/>}
-          <Button title="Vazgeç" quiet onPress={onCancel}/>
-          <Button title="Kaydet" icon={Check} primary onPress={()=>onSave({...draftItem,text:text.trim()||'Not',color})}/>
-        </View>
-      </View>
-    </KeyboardAvoidingView>
-  </View>;
-}
-
-function strokesToSvgPath(strokes,w,h){
-  return (strokes||[]).map(st=>{
-    if(!st.length)return '';
-    return 'M '+st.map(p=>`${(p[0]*w).toFixed(1)} ${(p[1]*h).toFixed(1)}`).join(' L ');
-  }).join(' ');
-}
-
-export function SignatureModal({signatures,onSaveNew,onInsert,onDelete,onClose}){
-  const [strokes,setStrokes]=useState([]);
-  const [padSize,setPadSize]=useState({w:300,h:150});
-  const activeRef=useRef(null);
-  const padRef=useRef({w:300,h:150});
-  padRef.current=padSize;
-
-  const pan=useMemo(()=>PanResponder.create({
-    onStartShouldSetPanResponder:()=>true,
-    onMoveShouldSetPanResponder:()=>true,
-    onPanResponderGrant:e=>{
-      const {locationX,locationY}=e.nativeEvent;
-      const nx=Math.max(0,Math.min(1,locationX/Math.max(1,padRef.current.w)));
-      const ny=Math.max(0,Math.min(1,locationY/Math.max(1,padRef.current.h)));
-      activeRef.current=[[nx,ny]];
-      setStrokes(prev=>[...prev,activeRef.current]);
-    },
-    onPanResponderMove:e=>{
-      if(!activeRef.current)return;
-      const {locationX,locationY}=e.nativeEvent;
-      const nx=Math.max(0,Math.min(1,locationX/Math.max(1,padRef.current.w)));
-      const ny=Math.max(0,Math.min(1,locationY/Math.max(1,padRef.current.h)));
-      activeRef.current.push([nx,ny]);
-      setStrokes(prev=>[...prev.slice(0,-1),[...activeRef.current]]);
-    },
-    onPanResponderRelease:()=>{activeRef.current=null;},
-    onPanResponderTerminate:()=>{activeRef.current=null;}
-  }),[]);
-
-  const previewPath=strokesToSvgPath(strokes,padSize.w,padSize.h);
-
-  return <View style={st.modalBackdrop}>
-    <ScrollView contentContainerStyle={st.modalCard} style={{width:'100%',maxWidth:480,maxHeight:'90%'}}>
-      <View style={st.modalHead}>
-        <Text style={s.field}>İmzalar</Text>
-        <Pressable onPress={onClose} style={st.modalClose}><X size={18} color={c.plum}/></Pressable>
-      </View>
-
-      <Text style={s.meta}>Yeni imza çiz (fare, parmak veya kalem ile):</Text>
-      <View style={st.sigPad} onLayout={e=>setPadSize({w:e.nativeEvent.layout.width,h:e.nativeEvent.layout.height})} {...pan.panHandlers}>
-        <Svg width="100%" height="100%">
-          {!!previewPath&&<Path d={previewPath} stroke="#1f1b24" strokeWidth={2.8} fill="none" strokeLinecap="round" strokeLinejoin="round"/>}
-        </Svg>
-        <View pointerEvents="none" style={st.sigBaseline}/>
-      </View>
-
-      <View style={s.between}>
-        <Button title="Temizle" quiet onPress={()=>setStrokes([])}/>
-        <Button title="İmzayı Kaydet ve Ekle" icon={Check} primary disabled={!strokes.length} onPress={()=>{
-          const aspect=padSize.w/Math.max(1,padSize.h);
-          onSaveNew(strokes,aspect);
-          setStrokes([]);
-        }}/>
-      </View>
-
-      {signatures.length>0&&<View style={{gap:8,marginTop:6}}>
-        <Text style={s.meta}>Kayıtlı İmzalar (eklemek için dokun)</Text>
-        {signatures.map(sig=>{
-          let parsed=[];
-          try{parsed=JSON.parse(sig.data);}catch{}
-          const d=strokesToSvgPath(parsed,140,60);
-          return <View key={sig.id} style={st.savedSigRow}>
-            <Pressable onPress={()=>onInsert(parsed,2.3)} style={st.savedSigPreview}>
-              <Svg width={140} height={60}>{!!d&&<Path d={d} stroke="#1f1b24" strokeWidth={2.2} fill="none" strokeLinecap="round" strokeLinejoin="round"/>}</Svg>
-            </Pressable>
-            <Pressable onPress={()=>onDelete(sig.id)} style={st.miniBtn}><Trash2 size={16} color="#9D174D"/></Pressable>
-          </View>;
-        })}
-      </View>}
-    </ScrollView>
-  </View>;
+export function NoteModal({draftItem,isNew,onSave,onCancel,onDelete}){
+  const input=useRef(null);
+  const [text,setText]=useState(draftItem.text||'');
+  const [color,setColor]=useState(draftItem.color||'#fef08a');
+  return <AnnotationEditor title={isNew?'Yeni yapışkan not':'Yapışkan not'} input={isNew?input:null} onCancel={onCancel} onDelete={onDelete}
+    disabled={!text.trim()} onSave={()=>onSave({...draftItem,text,color})}>
+    <TextInput ref={input} accessibilityLabel="Not metni" style={[s.input,st.annotationInput,{backgroundColor:color,color:'#291D35'}]}
+      multiline disableFullscreenUI placeholder="Notunu yaz…" placeholderTextColor="#5E506A" value={text} onChangeText={setText}/>
+    <AnnotationColors choices={NOTE_COLORS} selected={color} onSelect={setColor}/>
+  </AnnotationEditor>;
 }
 
 const st=StyleSheet.create({
@@ -312,8 +239,11 @@ const st=StyleSheet.create({
   resPage:{color:c.apricot,fontSize:11,fontWeight:'800'},
   infoRow:{paddingBottom:8,borderBottomWidth:1,borderColor:'rgba(255,255,255,0.12)',gap:2},
   infoVal:{color:'#FAF5FF',fontSize:13,fontWeight:'600'},
-  modalBackdrop:{...StyleSheet.absoluteFill,backgroundColor:'rgba(20,12,30,0.68)',alignItems:'center',justifyContent:'center',padding:16,zIndex:60},
-  modalCard:{width:'100%',borderRadius:24,backgroundColor:c.paper,borderWidth:1.5,borderBottomWidth:4,borderColor:c.line,borderBottomColor:c.edge,padding:16,gap:12},
+  modalBackdrop:{...StyleSheet.absoluteFill,backgroundColor:'rgba(20,12,30,0.68)',alignItems:'center',justifyContent:'center',paddingHorizontal:12,paddingVertical:10,flex:1},
+  modalCard:{width:'100%',maxWidth:480,maxHeight:'100%',flexShrink:1,borderRadius:24,backgroundColor:c.paper,borderWidth:1.5,borderBottomWidth:4,borderColor:c.line,borderBottomColor:c.edge,padding:12,gap:8},
+  modalFields:{flexGrow:0,flexShrink:1},
+  modalContent:{gap:8,paddingBottom:4},
+  annotationInput:{minHeight:78,textAlignVertical:'top'},
   modalHead:{flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
   modalClose:{width:36,height:36,borderRadius:18,backgroundColor:c.lavender,alignItems:'center',justifyContent:'center'},
   swatch:{width:34,height:34,borderRadius:17,alignItems:'center',justifyContent:'center',borderWidth:2,borderColor:'transparent'},
@@ -322,8 +252,4 @@ const st=StyleSheet.create({
   miniBtn:{minWidth:36,height:36,paddingHorizontal:8,borderRadius:12,backgroundColor:c.lavender,borderWidth:1,borderBottomWidth:3,borderColor:c.edge,alignItems:'center',justifyContent:'center'},
   miniBtnSel:{backgroundColor:c.violet,borderColor:c.plum},
   modalActions:{flexDirection:'row',justifyContent:'flex-end',flexWrap:'wrap',gap:8,paddingTop:4},
-  sigPad:{height:150,borderRadius:18,backgroundColor:'#FFFFFF',borderWidth:1.5,borderColor:c.edge,overflow:'hidden',position:'relative'},
-  sigBaseline:{position:'absolute',left:18,right:18,bottom:34,height:1,backgroundColor:'rgba(107,33,168,0.2)'},
-  savedSigRow:{flexDirection:'row',alignItems:'center',gap:10,padding:8,borderRadius:16,backgroundColor:c.lavender,borderWidth:1.5,borderBottomWidth:3,borderColor:c.edge},
-  savedSigPreview:{flex:1,alignItems:'center',justifyContent:'center',backgroundColor:'#FFFFFF',borderRadius:10,paddingVertical:4}
 });

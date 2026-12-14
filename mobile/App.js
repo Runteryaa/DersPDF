@@ -1,6 +1,6 @@
-import React,{useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import React,{startTransition,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {
-  AccessibilityInfo, Alert, Animated, BackHandler, Easing, Image, Keyboard, KeyboardAvoidingView, Modal,
+  AccessibilityInfo, Alert, Animated, BackHandler, Dimensions, Easing, Image, Keyboard, KeyboardAvoidingView, Modal,
   Platform, Pressable, ScrollView, Share as NativeShare, StatusBar, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -9,37 +9,76 @@ import * as Picker from 'expo-document-picker';
 import * as Linking from 'expo-linking';
 import * as Sharing from 'expo-sharing';
 import { File, Paths } from 'expo-file-system';
-import { fetch } from 'expo/fetch';
 import QRCode from 'react-native-qrcode-svg';
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
-import Reader,{relay} from './Reader';
+import Reader from './Reader';
+import { localShareLink } from './local-share';
+import { TransferProgress,useBookReceiver } from './book-transfer';
 import { BookCoverCapture } from './BookCoverCapture';
-import { duriLine, nextDuriVariant } from './duri-dialogue';
+import { duriLine, nextDuriVariant, rollEasterEgg } from './duri-dialogue';
+import { DURI_TOUR, DURI_TOUR_VERSION, DuriTourDetail, DuriTourOverlay } from './duri-tour';
+import { SetupCheck, SetupGuide, SetupProgress, useSetupMotion } from './setup-motion';
+import { PlusHomeShortcut, PlusPanel, PlusThemeEditor } from './plus-panel';
+import { applyPlusColors,isThemeColor,nextHomeTheme,readThemeLibrary } from './plus-theme';
+import { usePlus } from './use-plus';
 import { countAnnotations, exportAnnotatedPdf, normalizeAnnotations } from './preview-model';
 import {
   bookAnnotationsState,createCategory,dashboard,deleteBook,deleteCategory,fileFor,importBook,moveBook,parseDays,removeGoal,
   renameBook,saveBookCover,saveBookCoverStyle,saveDuriBreak,saveSettings,saveSetup,setGoal,
-  targetForDay,weeklyTargetForGoal
+  openQuestions,solveQuestion,targetForDay,weeklyTargetForGoal,
+  duriMemory,listReviews,completeReviewStep,removeReview,savePage,REVIEW_STEPS_DAYS,duriPoints
 } from './store';
+import { ExamPanel } from './exam-panel';
+import { PlusFeatureList } from './plus-features';
+import { RecapPanel } from './recap-panel';
+import { DuriRoomPanel } from './duri-room';
+import { setOutfitPlus } from './duri-outfit';
+import { cancelNotification,clearExamCountdown,onNotificationOpen,scheduleExamCountdown,scheduleReview } from './notify';
 import {
   AmbientCanvas,BookCoverVisual,BrandLockup,Button,COVER_THEMES,CategoryChip,Cover,DURI_NAME,EntryMotion,HeroArt,Mark,MascotBubble,
-  ProgressRing,SetupArt,SplashPortal,SubjectPill,SurfaceWash,ThemeProvider,ThemeToggle,
+  ProgressRing,ScrollLockContext,SplashPortal,SubjectPill,SurfaceWash,ThemeProvider,ThemeToggle,
   haptic,s,subjectMeta,themes,useTheme
 } from './ui';
 import {
   ArrowRight, ArrowUpDown, Bell, BellOff, Bluetooth, CalendarDays, Check, CheckCircle2,
-  ChevronDown, ChevronLeft, Clock3, Edit3, File as FileIcon, FilePlus2, Flame, FolderOpen, Layers, LibraryBig,
-  Minus, Moon, MoreHorizontal, Palette, PenLine, Play, Plus, QrCode, RefreshCw, Settings2,
-  Share2, Sparkles, Sun, Target, Trash2, TrendingUp, Upload, X
+  ChevronDown, ChevronLeft, ChevronRight, Clock3, Edit3, File as FileIcon, FilePlus2, Flame, FolderOpen, Layers, LibraryBig,
+  CalendarClock, HelpCircle, Repeat, Trophy, Minus, Moon, MoreHorizontal, Palette, PenLine, Play, Plus, QrCode, RefreshCw, Settings2,
+  Share2, Sparkles, Star, Sun, Tag, Target, Trash2, TrendingUp, Upload, X
 } from 'lucide-react-native';
 
 const PRESET_SUBJECTS=['Matematik','Türkçe','Fizik','Kimya','Biyoloji','Tarih','Coğrafya','Edebiyat','İngilizce'];
+const STUDY_PATHS=[
+  {id:'primary',label:'İlkokul',icon:PenLine,grades:[1,2,3,4],subjects:['Türkçe','Matematik','Hayat Bilgisi','Fen Bilimleri','İngilizce']},
+  {id:'middle',label:'Ortaokul',icon:LibraryBig,grades:[5,6,7,8],subjects:['Matematik','Türkçe','Fen Bilimleri','Sosyal Bilgiler','İngilizce']},
+  {id:'high',label:'Lise',icon:Layers,grades:[9,10,11,12],subjects:PRESET_SUBJECTS},
+  {id:'university',label:'Üniversite',icon:FolderOpen,tags:['Vize','Final','Proje'],subjects:['Matematik','İngilizce','İstatistik','Programlama']},
+  {id:'exam',label:'Sınava hazırlık',icon:Target,exams:['YKS','KPSS','ALES','DGS','YDS','Diğer'],subjects:['Matematik','Türkçe','Tarih','Coğrafya','İngilizce']},
+  {id:'personal',label:'Mesleki ve kişisel gelişim',icon:Sparkles,tags:['Kurs','Uygulama','Tekrar'],subjects:['Yabancı Dil','Mesleki Eğitim','Yazılım','Okuma']},
+];
+
+function suggestedTags(path,focus){
+  if(!path)return [];
+  if(path.grades){
+    if(!focus)return [];
+    if(focus===8)return ['LGS','Okul'];
+    if(focus>=11)return ['TYT','AYT'];
+    return [`${focus}. sınıf`,'Yazılı'];
+  }
+  if(path.exams){
+    if(!focus)return [];
+    if(focus==='YKS')return ['TYT','AYT'];
+    if(focus==='Diğer')return ['Konu','Deneme'];
+    return [focus,'Deneme'];
+  }
+  return path.tags;
+}
+const DEFAULT_SETUP_MINUTES=60;
 const QUICK_MINUTES=[30,45,60,90,120];
 const REMINDER_TIMES=['17:00','18:00','19:00','20:00','21:00'];
 const DURI_LONG_BREAK_MS=15*60000;
 const DAYS=[
-  {idx:1,short:'Pzt'},{idx:2,short:'Sal'},{idx:3,short:'Çar'},
-  {idx:4,short:'Per'},{idx:5,short:'Cum'},{idx:6,short:'Cmt'},{idx:0,short:'Paz'}
+  {idx:1,short:'Pzt',name:'Pazartesi'},{idx:2,short:'Sal',name:'Salı'},{idx:3,short:'Çar',name:'Çarşamba'},
+  {idx:4,short:'Per',name:'Perşembe'},{idx:5,short:'Cum',name:'Cuma'},{idx:6,short:'Cmt',name:'Cumartesi'},{idx:0,short:'Paz',name:'Pazar'}
 ];
 
 function formatDuration(ms){
@@ -68,29 +107,41 @@ function makeWeekDays(baseMin,sundayZero=false){
   return [sundayZero?0:baseMin,baseMin,baseMin,baseMin,baseMin,baseMin,baseMin];
 }
 
+const layoutCache=new WeakMap();
 function makeLayout(t){
+  if(layoutCache.has(t))return layoutCache.get(t);
+  const out=buildLayout(t);
+  layoutCache.set(t,out);
+  return out;
+}
+function buildLayout(t){
   return StyleSheet.create({
     flex:{flex:1},
     center:{textAlign:'center'},
-    landscapeWrap:{flex:1,alignSelf:'center',width:'100%',maxWidth:1240,paddingHorizontal:16,paddingTop:8},
-    landscapeSplit:{flex:1,flexDirection:'row',gap:16},
+    landscapeWrap:{flex:1,alignSelf:'center',width:'100%',paddingTop:8},
+    landscapeSplit:{flex:1,flexDirection:'row',gap:0},
+    colLeft:{flex:1,backgroundColor:'transparent'},
+    colRight:{flex:1,backgroundColor:'transparent'},
+    colPadL:{paddingBottom:26,paddingTop:2,gap:12,paddingLeft:16,paddingRight:9},
+    colPadR:{paddingBottom:26,paddingTop:2,gap:12,paddingLeft:9,paddingRight:16},
     leftColHead:{flexDirection:'row',alignItems:'center',gap:10,paddingBottom:10},
     colPad:{paddingBottom:26,paddingTop:2,gap:12},
     filterRow:{flexDirection:'row',alignItems:'center',gap:8,paddingVertical:1},
-    mastRight:{marginLeft:'auto',flexDirection:'row',alignItems:'center',gap:7,flexShrink:1},
+    mastRight:{marginLeft:'auto',flexDirection:'row',alignItems:'center',justifyContent:'flex-end',flexWrap:'wrap',gap:7,flexShrink:1},
+    mastThemeGroup:{flexDirection:'row',alignItems:'center',gap:7},
     date:{flexDirection:'row',alignItems:'center',gap:6,paddingHorizontal:10,paddingVertical:7,borderWidth:1.5,borderBottomWidth:4,borderColor:t.line,borderBottomColor:t.btnLip,borderRadius:16,backgroundColor:t.paper},
     setupBtn:{width:44,height:44,borderRadius:15,alignItems:'center',justifyContent:'center',borderWidth:1.5,borderBottomWidth:4,borderColor:t.line,borderBottomColor:t.btnLip,backgroundColor:t.paper},
     heroIcon:{width:30,height:30,borderRadius:10,justifyContent:'center',alignItems:'center',backgroundColor:'#FFFFFF1C',borderWidth:1,borderColor:'#FFFFFF40'},
     heroSplit:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:12,flexWrap:'wrap'},
     heroSub:{color:'#F3EEFA',fontSize:13,fontWeight:'600',fontVariant:['tabular-nums']},
-    streakPill:{flexDirection:'row',alignItems:'center',gap:5,paddingHorizontal:10,paddingVertical:4,borderRadius:14,backgroundColor:t.apricot,borderBottomWidth:4,borderBottomColor:t.apricotEdge},
-    streakText:{color:'#291D35',fontSize:11,fontWeight:'800'},
-    resumeCard:{flexDirection:'row',alignItems:'center',gap:10,padding:11,borderRadius:17,backgroundColor:'rgba(255,255,255,0.14)',borderWidth:1.5,borderBottomWidth:4,borderColor:'rgba(255,255,255,0.28)'},
-    resumeIcon:{width:30,height:30,borderRadius:15,backgroundColor:t.apricot,alignItems:'center',justifyContent:'center'},
-    resumeKicker:{color:'#F3EEFA',fontSize:11,fontWeight:'600'},
-    resumeTitle:{color:'#FFFFFF',fontSize:14,fontWeight:'700'},
+    streakPill:{flexDirection:'row',alignItems:'center',gap:6,paddingHorizontal:12,paddingVertical:6,borderRadius:16,backgroundColor:t.sun,borderWidth:1.5,borderColor:t.sun,borderBottomWidth:4,borderBottomColor:t.sunEdge},
+    streakText:{color:'#291D35',fontSize:12,fontWeight:'900'},
+    resumeCard:{flexDirection:'row',alignItems:'center',gap:12,padding:14,borderRadius:22,backgroundColor:t.sun,borderWidth:1.5,borderBottomWidth:5,borderColor:t.sunEdge,borderBottomColor:t.sunEdge},
+    resumeIcon:{width:38,height:38,borderRadius:19,backgroundColor:'#FFFFFF',alignItems:'center',justifyContent:'center',boxShadow:'0 3px 0 rgba(0,0,0,0.12)'},
+    resumeKicker:{color:'#5C4300',fontSize:12,fontWeight:'800'},
+    resumeTitle:{color:'#291D35',fontSize:16,fontWeight:'900'},
     heroButton:{marginTop:2,borderRadius:17,backgroundColor:'#FAF7F2',borderColor:'#E2D6EF',borderBottomColor:'#BFA7DF'},
-    filters:{padding:11,borderRadius:22,backgroundColor:t.paper,borderWidth:1.5,borderBottomWidth:4,borderColor:t.line,borderBottomColor:t.dark?t.btnLip:t.edge,gap:8,boxShadow:t.cardShadow},
+    filters:{padding:12,borderRadius:24,backgroundColor:t.paper,borderWidth:1.5,borderBottomWidth:5,borderColor:t.line,borderBottomColor:t.dark?t.btnLip:t.edge,gap:8,boxShadow:t.cardShadow},
     subfilters:{borderTopWidth:1,borderColor:t.line,paddingTop:8},
     empty:{alignItems:'center',paddingVertical:22,overflow:'hidden'},
     moveBtn:{width:36,height:36,borderRadius:13,backgroundColor:t.lavender,borderWidth:1.5,borderBottomWidth:3,borderColor:t.edge,borderBottomColor:t.btnLip,alignItems:'center',justifyContent:'center'},
@@ -98,9 +149,9 @@ function makeLayout(t){
     countBadge:{paddingHorizontal:9,paddingVertical:3,borderRadius:12,backgroundColor:t.violet,borderWidth:1.5,borderBottomWidth:3,borderColor:t.edge,borderBottomColor:t.btnLip},
     countText:{color:t.plum,fontSize:12,fontWeight:'800'},
     // Compact Tabbed Panel
-    tabBar:{flexDirection:'row',gap:6,padding:5,borderRadius:18,backgroundColor:t.lavender,borderWidth:1.5,borderColor:t.line},
-    tabPill:{flex:1,minHeight:38,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:5,paddingHorizontal:8,paddingVertical:6,borderRadius:14,borderWidth:1.5,borderBottomWidth:3,borderColor:'transparent',borderBottomColor:'transparent'},
-    tabPillActive:{backgroundColor:t.paper,borderColor:t.edge,borderBottomColor:t.btnLip},
+    tabBar:{flexDirection:'row',gap:6,padding:5,borderRadius:20,backgroundColor:t.lavender,borderWidth:1.5,borderColor:t.line},
+    tabPill:{flex:1,minHeight:42,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:5,paddingHorizontal:8,paddingVertical:7,borderRadius:16,borderWidth:1.5,borderBottomWidth:4,borderColor:'transparent',borderBottomColor:'transparent'},
+    tabPillActive:{backgroundColor:t.paper,borderColor:t.plum,borderBottomColor:t.plumEdge},
     tabLabel:{fontSize:12,fontWeight:'800',color:t.muted},
     tabLabelActive:{color:t.ink},
     tabCount:{paddingHorizontal:6,paddingVertical:1,borderRadius:8,backgroundColor:t.dark?'rgba(255,255,255,0.10)':'rgba(41,29,53,0.08)'},
@@ -130,7 +181,7 @@ function makeLayout(t){
     sessionDur:{fontSize:12,fontWeight:'800',fontVariant:['tabular-nums']},
     // Theme Visual Selection Cards (Duolingo Style)
     themeRow:{flexDirection:'row',flexWrap:'wrap',gap:12},
-    themeCard:{flexGrow:1,flexBasis:'46%',minWidth:200,borderRadius:22,padding:12,borderWidth:2,borderBottomWidth:5,gap:10},
+    themeCard:{flexGrow:1,flexBasis:'46%',minWidth:156,borderRadius:24,padding:14,borderWidth:2,borderBottomWidth:5,gap:12},
     themePreviewFrame:{height:96,borderRadius:15,padding:10,borderWidth:1.5,justifyContent:'space-between',overflow:'hidden'},
     themePreviewBar:{height:14,borderRadius:7,width:'62%'},
     themePreviewRow:{flexDirection:'row',alignItems:'center',gap:6},
@@ -141,23 +192,45 @@ function makeLayout(t){
     themeCheck:{width:24,height:24,borderRadius:12,borderWidth:2,alignItems:'center',justifyContent:'center',marginLeft:'auto'},
     // Setup & Modal Layouts
     wizardShell:{flex:1,alignSelf:'center',width:'100%',maxWidth:1140,paddingHorizontal:16,paddingTop:10,paddingBottom:12,gap:10},
-    wizardStage:{flex:1,flexDirection:'row',gap:16,alignItems:'stretch'},
-    wizardLeft:{flex:0.9,gap:12,justifyContent:'flex-start'},
-    wizardRight:{flex:1.25},
+    wizardScroll:{gap:12,paddingBottom:8},
+    wizardSpacious:{paddingHorizontal:28,paddingTop:18,gap:16},
+    wizardCentered:{flexGrow:1,justifyContent:'center'},
+    wizardQuestion:{width:'100%',maxWidth:920,alignSelf:'center',gap:16},
+    wizardSubjectList:{gap:9},
+    wizardSubjectRow:{flexDirection:'row',alignItems:'center',gap:8},
+    wizardCard:{padding:16,gap:14},
+    wizardCardSpacious:{padding:24,gap:18},
+    wizardTitle:{fontSize:24,lineHeight:30,flexShrink:1},
+    wizardTitleSpacious:{fontSize:30,lineHeight:38},
+    wizardAction:{minHeight:58,borderRadius:20},
+    wizardPrimary:{flex:1,minWidth:0,minHeight:62,borderRadius:20,borderBottomWidth:6},
+    wizardFooterGroup:{width:'100%',maxWidth:920,alignSelf:'center',flexDirection:'row',gap:12},
+    wizardIcon:{width:42,height:42,borderRadius:14},
+    wizardStepper:{width:54,height:54},
+    wizardThemePreview:{height:144},
     stepCountText:{fontSize:13,fontWeight:'800',color:t.plum,fontVariant:['tabular-nums']},
-    smoothTrack:{height:9,borderRadius:5,backgroundColor:t.dark?'rgba(192,132,252,0.18)':'rgba(107,33,168,0.14)',overflow:'hidden'},
-    smoothFill:{height:9,borderRadius:5,backgroundColor:t.plumBright},
+    wizardPress:{transform:[{translateY:2}],opacity:0.94},
     kicker:{fontSize:11,fontWeight:'800',letterSpacing:0.5,textTransform:'uppercase',color:t.plum},
     grid:{flexDirection:'row',flexWrap:'wrap',gap:9},
-    subjectTile:{flexGrow:1,flexBasis:'46%',minWidth:132,flexDirection:'row',alignItems:'center',gap:9,padding:10,borderRadius:18,borderWidth:1.5,borderBottomWidth:4},
-    tileText:{fontSize:14,fontWeight:'800',color:t.ink},
-    tileDomain:{fontSize:11,fontWeight:'700',color:t.muted},
+    subjectTile:{flexGrow:1,flexBasis:'46%',minWidth:132,minHeight:72,flexDirection:'row',alignItems:'center',gap:10,padding:10,borderRadius:22,borderWidth:2,borderBottomWidth:5},
+    tileText:{fontSize:17,fontWeight:'900',color:t.ink,letterSpacing:-0.1},
     tileCheck:{width:22,height:22,borderRadius:11,borderWidth:1.5,borderColor:t.edge,alignItems:'center',justifyContent:'center'},
     subjectBanner:{flexDirection:'row',alignItems:'center',gap:12,paddingBottom:8,borderBottomWidth:1,borderColor:t.line},
     bigSubjectIcon:{width:46,height:46,borderRadius:15,borderWidth:1.5,borderBottomWidth:4,alignItems:'center',justifyContent:'center'},
     addedStrip:{gap:6,padding:10,borderRadius:15,backgroundColor:t.lavender,borderWidth:1.5,borderColor:t.line},
     trashBtn:{width:36,height:36,borderRadius:13,alignItems:'center',justifyContent:'center',backgroundColor:t.roseSoft,borderWidth:1.5,borderBottomWidth:3,borderColor:t.roseEdge},
-    sundaySwitchRow:{flexDirection:'row',alignItems:'center',gap:10,paddingTop:8,borderTopWidth:1,borderColor:t.line},
+    dayDetails:{borderRadius:16,borderWidth:1.5,borderBottomWidth:4,borderColor:t.line,borderBottomColor:t.btnLip,backgroundColor:t.lavender},
+    dayDetailsToggle:{minHeight:44,flexDirection:'row',alignItems:'center',paddingHorizontal:11,gap:8,borderRadius:14},
+    dayDetailsBody:{paddingHorizontal:8,paddingBottom:9,gap:7},
+    dayDetailsRow:{flexDirection:'row',gap:3},
+    dayDetailsCell:{flex:1,minWidth:0,minHeight:44,paddingHorizontal:1,paddingVertical:5,gap:2,
+      alignItems:'center',justifyContent:'center',borderRadius:12,borderWidth:1.5,borderBottomWidth:4,
+      backgroundColor:t.paper,borderColor:t.edge,borderBottomColor:t.btnLip},
+    dayDetailsName:{maxWidth:'100%',fontSize:12,fontWeight:'800',color:t.ink},
+    dayDetailsMinutes:{maxWidth:'100%',textAlign:'center'},
+    dayDetailsStepper:{flexDirection:'row',alignItems:'flex-start',gap:8},
+    dayDetailsReadout:{flex:1,alignItems:'center',gap:2},
+    restDayButton:{alignSelf:'center',minHeight:44,paddingHorizontal:9,paddingVertical:4},
     durationShowcase:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',padding:12,borderRadius:18,backgroundColor:t.lavender,borderWidth:1.5,borderBottomWidth:4,borderColor:t.line,borderBottomColor:t.btnLip},
     stepperBtn:{width:44,height:44,borderRadius:15,backgroundColor:t.paper,borderWidth:1.5,borderBottomWidth:4,borderColor:t.edge,borderBottomColor:t.btnLip,alignItems:'center',justifyContent:'center'},
     durationReadout:{fontFamily:Platform.select({ios:'Georgia',android:'serif',default:'Georgia'}),fontSize:26,fontWeight:'700',color:t.plum,letterSpacing:-0.5},
@@ -177,14 +250,14 @@ function makeLayout(t){
     timeBox:{width:86,gap:4},
     planItem:{flexDirection:'row',alignItems:'center',gap:10,padding:10,borderRadius:15,backgroundColor:t.lavender,borderWidth:1.5,borderBottomWidth:4,borderColor:t.line,borderBottomColor:t.btnLip},
     stagedBox:{gap:9,paddingTop:8,borderTopWidth:1,borderColor:t.line},
-    wizardFooter:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:10,paddingTop:8},
+    wizardFooter:{paddingTop:8,borderTopWidth:1,borderColor:t.line},
     formActions:{flexDirection:'row',justifyContent:'flex-end',flexWrap:'wrap',gap:8,paddingTop:6,paddingBottom:8},
     // Visual PDF Cover Grid Cards (sized directly to vertical A4 proportions)
     coverGrid:{flexDirection:'row',flexWrap:'wrap',gap:10,alignItems:'stretch'},
-    coverCard:{flexGrow:1,flexShrink:1,flexBasis:'31%',minWidth:148,maxWidth:204,borderRadius:18,padding:8,backgroundColor:t.paper,borderWidth:1.5,borderBottomWidth:4,borderColor:t.line,borderBottomColor:t.dark?t.btnLip:t.edge,gap:7,boxShadow:t.cardShadow},
-    coverTapArea:{gap:7,flex:1},
+    coverCard:{maxWidth:'100%',borderRadius:24,padding:10,backgroundColor:t.paper,borderWidth:1.5,borderBottomWidth:5,borderColor:t.line,borderBottomColor:t.dark?t.btnLip:t.edge,gap:7,boxShadow:t.cardShadow},
+    coverTapArea:{gap:7},
     coverMetaBlock:{gap:4,paddingHorizontal:2},
-    coverActions:{flexDirection:'row',gap:5,paddingTop:6,borderTopWidth:1,borderColor:t.line},
+    coverActions:{flexDirection:'row',gap:5,paddingTop:6,marginTop:'auto',borderTopWidth:1,borderColor:t.line},
     cardActBtn:{flex:1,minHeight:35,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:3,paddingHorizontal:5,paddingVertical:4,borderRadius:11,borderWidth:1.5,borderBottomWidth:3},
     cardActText:{fontSize:11,fontWeight:'800'},
     // Modals (Book Options & Home Share)
@@ -199,8 +272,9 @@ function makeLayout(t){
 
 const LAYOUT_STYLES={light:makeLayout(themes.light),dark:makeLayout(themes.dark)};
 
-function ThemeChoiceCards({value,onSelect,layout}){
+function ThemeChoiceCards({value,onSelect,layout,motionEnabled,spacious}){
   const {c:tc,s:ts}=useTheme();
+  const compact=useWindowDimensions().width<540;
   const options=[
     {
       id:'light',
@@ -244,14 +318,15 @@ function ThemeChoiceCards({value,onSelect,layout}){
         onPress={()=>{haptic.theme();onSelect(opt.id);}}
         style={({pressed})=>[
           layout.themeCard,
+          compact&&{minWidth:0,padding:10,gap:8},
           {
             backgroundColor:opt.cardBg,
             borderColor:active?tc.plum:opt.line,
             borderBottomColor:active?tc.plumEdge:opt.lip
           },
-          pressed&&ts.pressed
+          pressed&&layout.wizardPress
         ]}>
-        <View style={[layout.themePreviewFrame,{backgroundColor:opt.bg,borderColor:opt.line}]}>
+        <View style={[layout.themePreviewFrame,spacious&&layout.wizardThemePreview,{backgroundColor:opt.bg,borderColor:opt.line}]}>
           <View style={layout.themePreviewRow}>
             <View style={[layout.themePreviewDot,{backgroundColor:opt.accent}]}/>
             <View style={[layout.themePreviewBar,{backgroundColor:opt.accentSoft}]}/>
@@ -265,20 +340,50 @@ function ThemeChoiceCards({value,onSelect,layout}){
           </View>
         </View>
         <View style={layout.themeMetaRow}>
-          <View style={[layout.tileIcon,{backgroundColor:opt.iconWell}]}>
+          {!compact&&<View style={[layout.tileIcon,layout.wizardIcon,{backgroundColor:opt.iconWell}]}>
             <Icon size={17} color={opt.iconColor} strokeWidth={2.2}/>
-          </View>
+          </View>}
           <View style={{flex:1}}>
             <Text style={[ts.field,{color:opt.ink}]}>{opt.title}</Text>
-            <Text style={[ts.meta,{color:opt.muted,fontSize:12}]}>{opt.sub}</Text>
+            {!compact&&<Text style={[ts.meta,{color:opt.muted,fontSize:12}]}>{opt.sub}</Text>}
           </View>
           <View style={[layout.themeCheck,{borderColor:active?tc.plum:opt.line,backgroundColor:active?tc.plumBright:'transparent'}]}>
-            {active&&<Check size={13} color="#FFFFFF" strokeWidth={3}/>}
+            {active&&<SetupCheck motionEnabled={motionEnabled}/>}
           </View>
         </View>
       </Pressable>;
     })}
   </View>;
+}
+
+// Sınav geri sayımı: sadece sayar, dokunulamaz. Saniyelik güncelleme yalnızca bu bileşende döner.
+function ExamCountLine({name,at,style}){
+  const [now,setNow]=useState(()=>Date.now());
+  useEffect(()=>{const id=setInterval(()=>setNow(Date.now()),1000);return ()=>clearInterval(id);},[]);
+  const diff=at-now;
+  const pad=n=>String(n).padStart(2,'0');
+  let text;
+  if(diff>0){
+    const total=Math.floor(diff/1000),days=Math.floor(total/86400),h=Math.floor(total%86400/3600),m=Math.floor(total%3600/60),sec=total%60;
+    text=(days>0?`${days} gün `:'')+`${pad(h)}:${pad(m)}:${pad(sec)}`;
+  }else if(diff>-86400000){
+    text='Sınav günü';
+  }else return null;
+  return <Text accessibilityLabel={`${name} sınavına ${text}`} style={style}>{`${name} · ${text}`}</Text>;
+}
+
+function QuickPill({icon:Icon,label,count,alert=false,tone,onPress}){
+  const {c:tc,s:ts}=useTheme();
+  const sun=tone==='sun';
+  return <Pressable accessibilityRole="button" accessibilityLabel={count!==undefined?`${label}, ${count}`:label} onPress={onPress}
+    style={({pressed})=>[{flexDirection:'row',alignItems:'center',gap:8,minHeight:44,paddingHorizontal:12,paddingVertical:6,borderRadius:18,borderWidth:1.5,borderBottomWidth:5,
+      backgroundColor:sun?tc.sun:tc.paper,borderColor:sun?tc.sunEdge:alert?tc.plumBright:tc.line,borderBottomColor:sun?tc.sunEdge:alert?tc.plumEdge:tc.edge},pressed&&ts.pressed]}>
+    <Icon size={16} color={sun?'#291D35':tc.plum} strokeWidth={2.3}/>
+    <Text style={{color:sun?'#291D35':tc.ink,fontSize:13,fontWeight:'800'}}>{label}</Text>
+    {count!==undefined&&<View style={{minWidth:22,height:22,paddingHorizontal:6,borderRadius:11,backgroundColor:alert?tc.plumBright:tc.lavender,alignItems:'center',justifyContent:'center'}}>
+      <Text style={{color:alert?'#FFFFFF':tc.plum,fontSize:12,fontWeight:'900',fontVariant:['tabular-nums']}}>{count}</Text>
+    </View>}
+  </Pressable>;
 }
 
 function CategoryTrash({name,onPress}){
@@ -289,12 +394,14 @@ function CategoryTrash({name,onPress}){
   </Pressable>;
 }
 
-function FloatingPanel({title,onClose,children,footer}){
+function FloatingPanel({title,onClose,children,footer,revealBackground=false,bottom=false}){
   const {c:colors,s:styles,dark}=useTheme();
+  const [scrollOn,setScrollOn]=useState(true);
+  const scrollLock=useMemo(()=>({lock:()=>setScrollOn(false),unlock:()=>setScrollOn(true)}),[]);
   return <View style={[StyleSheet.absoluteFill,{zIndex:80,elevation:16}]} accessibilityViewIsModal>
-    <Pressable style={[StyleSheet.absoluteFill,{backgroundColor:'rgba(16,9,26,0.48)'}]}
+    <Pressable style={[StyleSheet.absoluteFill,{backgroundColor:revealBackground?'transparent':'rgba(16,9,26,0.48)'}]}
       onPress={onClose} accessible={false} importantForAccessibility="no"/>
-    <KeyboardAvoidingView pointerEvents="box-none" style={{flex:1,alignItems:'center',justifyContent:'center',padding:16}}
+    <KeyboardAvoidingView pointerEvents="box-none" style={{flex:1,alignItems:'center',justifyContent:bottom?'flex-end':'center',padding:16}}
       behavior={Platform.OS==='ios'?'padding':undefined}>
       <EntryMotion style={{width:'100%',maxWidth:470,maxHeight:'88%',flexShrink:1,borderRadius:24,padding:15,
         gap:12,backgroundColor:colors.paper,borderWidth:1,borderColor:colors.edge,boxShadow:dark?'0 16px 48px #10091A80':'0 16px 48px #291D3540'}}>
@@ -305,9 +412,9 @@ function FloatingPanel({title,onClose,children,footer}){
             <X size={19} color={colors.plum}/>
           </Pressable>
         </View>
-        <ScrollView style={{flexGrow:0,flexShrink:1}} contentContainerStyle={{gap:10}}
+        <ScrollView style={{flexGrow:0,flexShrink:1}} contentContainerStyle={{gap:10}} scrollEnabled={scrollOn}
           keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-          {children}
+          <ScrollLockContext.Provider value={scrollLock}>{children}</ScrollLockContext.Provider>
         </ScrollView>
         {footer}
       </EntryMotion>
@@ -316,14 +423,25 @@ function FloatingPanel({title,onClose,children,footer}){
 }
 
 function CategoryEditor({names,kind,onAdd,onDelete,selected,onPick}){
-  const {c:colors,s:styles}=useTheme();
+  const {c:colors,s:styles,dark}=useTheme();
   const [name,setName]=useState('');
   const isTag=kind==='tag';
   const fieldLabel=isTag?'Yeni alt kategori adı':'Yeni ders adı';
   function add(){
     if(onAdd(name))setName('');
   }
-  return <EntryMotion motionKey={kind} style={{gap:8}}>
+  return <EntryMotion motionKey={kind} style={{gap:10}}>
+    <View style={{flexDirection:'row',gap:10,padding:12,borderRadius:18,backgroundColor:colors.lavender,borderWidth:1.5,borderColor:colors.line,borderBottomWidth:4,borderBottomColor:colors.edge}}>
+      <View style={{width:36,height:36,borderRadius:12,backgroundColor:colors.paper,alignItems:'center',justifyContent:'center'}}>
+        {isTag?<Tag size={18} color={colors.plum}/>:<LibraryBig size={18} color={colors.plum}/>}
+      </View>
+      <View style={{flex:1,minWidth:0,gap:2}}>
+        <Text style={styles.field}>{isTag?'Alt kategoriler':'Dersler'}</Text>
+        <Text style={styles.meta}>{isTag
+          ?'Dersin içindeki ayrımlar: TYT, Problemler, Deneme gibi. Aynı alt kategoriyi birden çok derste kullanabilirsin.'
+          :'Her ders kitaplığında bir raf olur. Hedeflerin ve çalışma sürelerin derse göre toplanır.'}</Text>
+      </View>
+    </View>
     <View style={[styles.row,{flexWrap:'nowrap'}]}>
       <TextInput style={[styles.input,{flex:1,minWidth:0}]} accessibilityLabel={fieldLabel}
         placeholder={fieldLabel} placeholderTextColor={colors.muted} value={name} onChangeText={setName} maxLength={60}
@@ -333,30 +451,93 @@ function CategoryEditor({names,kind,onAdd,onDelete,selected,onPick}){
     {(isTag?['',...names]:names).map(value=>{
       const fixed=isTag?!value:PRESET_SUBJECTS.includes(value);
       const label=value||'Genel';
-      return <View key={value} style={{flexDirection:'row',alignItems:'center',minHeight:44,paddingHorizontal:8,
-        borderBottomWidth:1,borderColor:colors.line,backgroundColor:onPick&&selected===value?colors.lavender:'transparent',borderRadius:10}}>
+      const meta=isTag?null:subjectMeta(value,dark);
+      const Icon=meta?.Icon||Tag;
+      const badge=<View style={{width:38,height:38,borderRadius:13,alignItems:'center',justifyContent:'center',backgroundColor:meta?.tint||colors.lavender}}>
+        <Icon size={18} color={meta?.accent||colors.plum}/>
+      </View>;
+      const sub=isTag?(value?'Senin eklediğin':'Alt kategorisiz kitaplar'):(fixed?'Hazır ders':'Senin eklediğin');
+      return <View key={value} style={{flexDirection:'row',alignItems:'center',gap:10,minHeight:58,padding:8,borderRadius:16,borderWidth:1.5,borderBottomWidth:4,
+        borderColor:onPick&&selected===value?colors.plumBright:colors.line,borderBottomColor:onPick&&selected===value?colors.plumEdge:colors.edge,
+        backgroundColor:onPick&&selected===value?colors.lavender:colors.paper}}>
         {onPick?<Pressable accessibilityRole="button" accessibilityState={{selected:selected===value}}
-          onPress={()=>onPick(value)} style={{flex:1,minHeight:44,alignItems:'center',flexDirection:'row',gap:8}}>
-          <Text style={[styles.bodyText,{flex:1}]}>{label}</Text>
+          onPress={()=>onPick(value)} style={{flex:1,minHeight:44,alignItems:'center',flexDirection:'row',gap:10}}>
+          {badge}
+          <View style={{flex:1,minWidth:0}}><Text style={styles.field}>{label}</Text><Text style={styles.meta}>{sub}</Text></View>
           {selected===value&&<Check size={17} color={colors.plum}/>}
-        </Pressable>:<Text style={[styles.bodyText,{flex:1}]}>{label}</Text>}
+        </Pressable>:<View style={{flex:1,minHeight:44,alignItems:'center',flexDirection:'row',gap:10}}>
+          {badge}
+          <View style={{flex:1,minWidth:0}}><Text style={styles.field}>{label}</Text><Text style={styles.meta}>{sub}</Text></View>
+        </View>}
         {!fixed&&<CategoryTrash name={label} onPress={()=>onDelete(value)}/>}
       </View>;
     })}
   </EntryMotion>;
 }
 
-function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDeleteCategory,onAddTag}){
-  const {c:tc,dark,s:ts}=useTheme();
-  const layout=LAYOUT_STYLES[theme];
-  const {width,height}=useWindowDimensions();
-  const wide=width>height||width>=760;
+const PLUS_SAMPLES=[
+  {name:'Orman',ink:'#155949',paper:'#E2F6EB',accent:'#238263'},
+  {name:'Gün batımı',ink:'#782F29',paper:'#FFE8DC',accent:'#BA4737'},
+  {name:'Gece',ink:'#F2EFFF',paper:'#282445',accent:'#BEA7FF'},
+];
 
-  // 0: Theme, 1: Subjects, 2: Per-subject subcategory + minutes, 3: Summary + optional first PDF
-  const [step,setStep]=useState(0);
+function PlusThemeSample({active=false}){
+  const [sample,setSample]=useState(PLUS_SAMPLES[0]);
+  const {s}=useTheme();
+  return <View style={{borderRadius:20,backgroundColor:sample.paper,padding:16,gap:10}}>
+    <View style={{flexDirection:'row',alignItems:'center',gap:8}}>
+      <Sparkles size={19} color={sample.ink}/>
+      <Text style={[s.field,{color:sample.ink,flex:1}]}>DersPDF Plus</Text>
+      <Palette size={19} color={sample.ink}/>
+    </View>
+    <Text style={[s.title,{color:sample.ink}]}>Kendi temanı oluştur</Text>
+    <Text style={[s.bodyText,{color:sample.ink}]}>{active?'Ana ekranda Temalarım’dan kendi renklerini seçip kaydedebilirsin.':'Plus ile arka plan ve vurgu renklerini seç, temalarını ayrı adlarla kaydet.'}</Text>
+    <View style={s.row}>
+      {PLUS_SAMPLES.map(option=><Pressable key={option.name} accessibilityRole="button"
+        accessibilityLabel={option.name+' temasını örnekte göster'} accessibilityState={{selected:sample===option}}
+        onPress={()=>{haptic.pick();setSample(option);}}
+        style={({pressed})=>[{width:44,height:44,padding:4,borderRadius:22,borderWidth:2,
+          borderColor:sample===option?sample.ink:'transparent'},pressed&&s.pressed]}>
+        <View style={{flex:1,borderRadius:18,backgroundColor:option.accent,alignItems:'center',justifyContent:'center'}}>
+          {sample===option&&<Check size={18} color={option.paper} strokeWidth={3}/>}
+        </View>
+      </Pressable>)}
+      <Text style={[s.meta,{color:sample.ink,flexShrink:1}]}>Örnek · {sample.name}</Text>
+    </View>
+  </View>;
+}
+
+function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDeleteCategory,onAddTag,covered,plusActive}){
+  const {c:tc,dark,s:ts}=useTheme();
+  const layout=useMemo(()=>tc===themes[theme]?LAYOUT_STYLES[theme]:makeLayout(tc),[tc,theme]);
+  const {width,height}=useWindowDimensions();
+  const spacious=width>=900&&height>=600;
+  const setupCard=[ts.card,layout.wizardCard,spacious&&layout.wizardCardSpacious];
+  const setupTitle=[ts.title,layout.wizardTitle,spacious&&layout.wizardTitleSpacious];
+
+  const [step,setStep]=useState(()=>canCancel?-1:-2);
+  const isWelcome=step===-2;
+  const [profile,setProfile]=useState(()=>data.studyProfile||{path:'',focus:null});
+  const path=STUDY_PATHS.find(item=>item.id===profile.path);
+  const [pendingTags,setPendingTags]=useState([]);
+  const options=path?.grades||path?.exams;
+  const recommendations=suggestedTags(path,profile.focus);
+  const revealOptions=useRef(false);
+
+  function chooseProfile(nextPath,focus=null){
+    haptic.pick();
+    revealOptions.current=!!nextPath;
+    if(!nextPath){
+      setProfile({path:'',focus:null});
+      setPendingTags([]);
+      return;
+    }
+    setProfile({path:nextPath.id,focus});
+    setPendingTags(suggestedTags(nextPath,focus).filter(tag=>!findExistingTag(tag)));
+  }
   const [subjIndex,setSubjIndex]=useState(0);
   const librarySubjects=[...new Set([...data.subjects,...data.books.map(b=>b.subject),...data.goals.map(g=>g.subject)])].filter(v=>v&&v!=='+');
-  const [selSubjects,setSelSubjects]=useState(()=>data.planSubjects?.length?data.planSubjects:librarySubjects.length?librarySubjects:['Matematik','Türkçe']);
+  const [selSubjects,setSelSubjects]=useState(()=>data.planSubjects?.length?data.planSubjects:canCancel?librarySubjects:[]);
   const [addedSubjects,setAddedSubjects]=useState([]);
   const [showAddSubj,setShowAddSubj]=useState(false);
   const [newSubject,setNewSubject]=useState('');
@@ -374,9 +555,10 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
   });
   const [askingAnother,setAskingAnother]=useState(false);
   const [draftTag,setDraftTag]=useState('');
-  const [draftMinutes,setDraftMinutes]=useState(60);
+  const [draftMinutes,setDraftMinutes]=useState(DEFAULT_SETUP_MINUTES);
   const [draftDays,setDraftDays]=useState(null);
-  const [dayEditor,setDayEditor]=useState(null);
+  const [dayDetailsOpen,setDayDetailsOpen]=useState(false);
+  const [selectedDayIdx,setSelectedDayIdx]=useState(DAYS[0].idx);
   const [tagEditor,setTagEditor]=useState(null);
 
   const [stagedAsset,setStagedAsset]=useState(null);
@@ -384,91 +566,89 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
   const [bookTag,setBookTag]=useState('');
   const [bookCounts,setBookCounts]=useState(true);
   const [addedBooks,setAddedBooks]=useState([]);
+  const plannedTags=Object.values(subjectPlans).flatMap(entries=>entries.map(entry=>entry.tag));
+  const usedTags=[...data.tags,...plannedTags,...addedBooks.map(book=>book.tag)].filter(Boolean);
+  const setupTags=[...new Set([...usedTags,...pendingTags])];
+  const findExistingTag=tag=>usedTags.find(name=>name.toLocaleLowerCase('tr')===tag.toLocaleLowerCase('tr'));
+  const [guideReaction,setGuideReaction]=useState(null);
 
-  const slideAnim=useRef(new Animated.Value(0)).current;
-  const fadeAnim=useRef(new Animated.Value(1)).current;
-  const scaleAnim=useRef(new Animated.Value(1)).current;
+  const motion=useSetupMotion(covered);
+  const setupScroll=useRef(null);
   const numPopAnim=useRef(new Animated.Value(1)).current;
-  const progressAnim=useRef(new Animated.Value(0)).current;
+  const dayPopAnim=useRef(new Animated.Value(1)).current;
 
-  const totalSteps=3+selSubjects.length; // Theme + Subjects + each subject + Summary
-  const currentProgressStep=step===0?1:step===1?2:step===2?3+subjIndex:totalSteps;
-  const progressRatio=totalSteps>0?currentProgressStep/totalSteps:1;
+  const totalSteps=5;
+  const currentProgressStep=step+2;
 
-  function triggerTransition(dir){
-    slideAnim.setValue(dir*34);
-    fadeAnim.setValue(0.18);
-    scaleAnim.setValue(0.97);
-    Animated.parallel([
-      Animated.spring(slideAnim,{toValue:0,damping:21,stiffness:240,mass:0.82,useNativeDriver:true}),
-      Animated.spring(scaleAnim,{toValue:1,damping:18,stiffness:220,useNativeDriver:true}),
-      Animated.timing(fadeAnim,{toValue:1,duration:220,easing:Easing.out(Easing.cubic),useNativeDriver:true})
-    ]).start();
+  function moveSetup(dir,update){
+    if(motion.move(dir,()=>{
+      setGuideReaction(null);
+      update();
+    }))haptic.tap();
   }
 
+  useLayoutEffect(()=>{setupScroll.current?.scrollTo({y:0,animated:false});},[motion.scene]);
   useEffect(()=>{
-    Animated.spring(progressAnim,{
-      toValue:progressRatio,
-      damping:20,stiffness:180,useNativeDriver:false
-    }).start();
-  },[progressRatio]);
+    if(!motion.motionEnabled){numPopAnim.setValue(1);dayPopAnim.setValue(1);}
+    return ()=>{numPopAnim.stopAnimation();dayPopAnim.stopAnimation();};
+  },[motion.motionEnabled,numPopAnim,dayPopAnim]);
 
   function loadDraftForSubject(sub){
     const first=subjectPlans[sub]?.[0];
     setDraftTag(first?.tag||'');
-    setDraftMinutes(first?.minutes??60);
+    setDraftMinutes(first?.minutes??DEFAULT_SETUP_MINUTES);
     setDraftDays(first?.days||null);
+    setDayDetailsOpen(false);
+    setSelectedDayIdx(DAYS[0].idx);
     setAskingAnother(false);
   }
 
   function goBack(){
     Keyboard.dismiss();
-    haptic.tap();
-    if(step===3){
-      const lastSub=selSubjects[Math.max(0,selSubjects.length-1)];
-      setStep(2);
-      setSubjIndex(Math.max(0,selSubjects.length-1));
-      loadDraftForSubject(lastSub);
-      triggerTransition(-1);
-    }else if(step===2){
-      if(askingAnother){
-        setAskingAnother(false);
-        triggerTransition(-1);
-      }else if(subjIndex>0){
-        const prevSub=selSubjects[subjIndex-1];
-        setSubjIndex(i=>i-1);
-        loadDraftForSubject(prevSub);
-        triggerTransition(-1);
-      }else{
-        setStep(1);
-        triggerTransition(-1);
-      }
-    }else if(step===1){
-      setStep(0);
-      triggerTransition(-1);
-    }else if(canCancel){
-      onCancel();
+    if(step===-2)return;
+    if(step===-1&&canCancel){
+      haptic.tap();onCancel();
+      return;
     }
+    moveSetup(-1,()=>{
+      if(step===3){
+        const lastIndex=selSubjects.length-1;
+        setStep(2);
+        setSubjIndex(lastIndex);
+        loadDraftForSubject(selSubjects[lastIndex]);
+      }else if(step===2&&askingAnother){
+        setAskingAnother(false);
+      }else if(step===2&&subjIndex>0){
+        setSubjIndex(subjIndex-1);
+        loadDraftForSubject(selSubjects[subjIndex-1]);
+      }else{
+        setStep(step-1);
+      }
+    });
   }
 
   useEffect(()=>{
     const hw=BackHandler.addEventListener('hardwareBackPress',()=>{
-      if(dayEditor){Keyboard.dismiss();setDayEditor(null);return true;}
       if(tagEditor){Keyboard.dismiss();setTagEditor(null);return true;}
-      if(step>0||canCancel){goBack();return true;}
+      if(dayDetailsOpen){Keyboard.dismiss();setDayDetailsOpen(false);return true;}
+      if(step>-2||canCancel){goBack();return true;}
       return true;
     });
     return ()=>hw.remove();
-  },[step,subjIndex,askingAnother,selSubjects,subjectPlans,canCancel,tagEditor,dayEditor]);
+  },[step,subjIndex,askingAnother,selSubjects,subjectPlans,canCancel,tagEditor,dayDetailsOpen,motion.motionEnabled]);
 
-  function popReadout(){
-    numPopAnim.setValue(0.88);
-    Animated.spring(numPopAnim,{toValue:1,damping:12,stiffness:280,useNativeDriver:true}).start();
+  function popReadout(value=numPopAnim){
+    if(!motion.motionEnabled)return;
+    value.setValue(0.87);
+    Animated.spring(value,{toValue:1,damping:11,stiffness:300,mass:0.65,useNativeDriver:true,isInteraction:false}).start();
   }
 
   function toggleSubject(val){
+    const selected=selSubjects.includes(val);
     haptic.pick();
-    setSelSubjects(prev=>prev.includes(val)?(prev.length>1?prev.filter(x=>x!==val):prev):[...prev,val]);
+    setSelSubjects(prev=>prev.includes(val)?prev.filter(x=>x!==val):[...prev,val]);
+    setGuideReaction({msg:selected?`${val} plandan çıktı.`:`${val} da listede! İstersen bir ders daha seçebilirsin.`,
+      mood:selected?'curious':'cheer'});
   }
 
   function addCustomSubject(){
@@ -477,6 +657,7 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
     haptic.success();
     if(!PRESET_SUBJECTS.includes(v)&&!librarySubjects.includes(v))setAddedSubjects(prev=>[...new Set([...prev,v])]);
     if(!selSubjects.includes(v))setSelSubjects(prev=>[...prev,v]);
+    setGuideReaction({msg:`${v} planına eklendi!`,mood:'cheer'});
     setNewSubject('');setShowAddSubj(false);Keyboard.dismiss();
   }
 
@@ -488,6 +669,7 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
     setDraftTag(value);
     if(entry)setDraftMinutes(entry.minutes);
     setDraftDays(entry?.days||null);
+    setGuideReaction({msg:`${value||'Genel'} için günlük süreyi ayarlayabilirsin.`,mood:'focus'});
   }
 
   function changeDraftMinutes(minutes){
@@ -496,80 +678,101 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
     popReadout();
   }
 
-  function nextFromTheme(){
-    haptic.tap();
-    setStep(1);
-    triggerTransition(1);
+  const weekDraft=draftDays||makeWeekDays(draftMinutes);
+  const needsStudyDay=draftMinutes>0&&!weekDraft.some(day=>day>0);
+  const selectedDay=DAYS.find(day=>day.idx===selectedDayIdx);
+  const selectedDayMinutes=weekDraft[selectedDayIdx];
+
+  function changeDraftDay(idx,value){
+    const minutes=Math.max(0,Math.min(1440,value));
+    setDraftDays(days=>(days||makeWeekDays(draftMinutes)).map((day,index)=>index===idx?minutes:day));
+    if(draftMinutes===0&&minutes>0)setDraftMinutes(minutes);
+    popReadout(dayPopAnim);
   }
 
   function nextFromSubjects(){
-    haptic.tap();
-    setSubjIndex(0);
-    loadDraftForSubject(selSubjects[0]||'Matematik');
-    setStep(2);
-    triggerTransition(1);
+    if(!selSubjects.length)return;
+    Keyboard.dismiss();
+    moveSetup(1,()=>setStep(1));
+  }
+
+  function nextFromTheme(){
+    moveSetup(1,()=>{
+      setSubjIndex(0);
+      loadDraftForSubject(selSubjects[0]||'Matematik');
+      setStep(2);
+    });
   }
 
   function advanceSubjectOrSummary(){
-    haptic.tap();
-    setAskingAnother(false);
     Keyboard.dismiss();
-    if(subjIndex<selSubjects.length-1){
-      const nextSub=selSubjects[subjIndex+1];
-      setSubjIndex(i=>i+1);
-      loadDraftForSubject(nextSub);
-      triggerTransition(1);
-    }else{
-      const firstSub=selSubjects[0]||'Matematik';
-      setBookSub(firstSub);
-      setBookTag(subjectPlans[firstSub]?.[0]?.tag||'');
-      setStep(3);
-      triggerTransition(1);
-    }
+    moveSetup(1,()=>{
+      setAskingAnother(false);
+      if(subjIndex<selSubjects.length-1){
+        setSubjIndex(subjIndex+1);
+        loadDraftForSubject(selSubjects[subjIndex+1]);
+      }else{
+        const firstSub=selSubjects[0]||'Matematik';
+        setBookSub(firstSub);
+        setBookTag(subjectPlans[firstSub]?.[0]?.tag||'');
+        setStep(3);
+      }
+    });
   }
 
   function commitDraftAndAsk(){
+    if(needsStudyDay)return;
     Keyboard.dismiss();
     if(draftMinutes<=0){
       advanceSubjectOrSummary();
       return;
     }
-    haptic.success();
-    setSubjectPlans(prev=>{
-      const curr=prev[activeSubject]||[];
-      const rest=curr.filter(item=>item.tag!==draftTag);
-      const existing=curr.find(item=>item.tag===draftTag);
-      const days=draftDays||makeWeekDays(draftMinutes);
-      return {...prev,[activeSubject]:[...rest,{...existing,tag:draftTag,minutes:draftMinutes,days}]};
+    moveSetup(1,()=>{
+      haptic.success();
+      setSubjectPlans(prev=>{
+        const curr=prev[activeSubject]||[];
+        const rest=curr.filter(item=>item.tag!==draftTag);
+        const existing=curr.find(item=>item.tag===draftTag);
+        return {...prev,[activeSubject]:[...rest,{...existing,tag:draftTag,minutes:draftMinutes,days:weekDraft}]};
+      });
+      setDayDetailsOpen(false);
+      setAskingAnother(true);
     });
-    setAskingAnother(true);
-    triggerTransition(1);
   }
 
   function addAnotherSubcategory(){
-    haptic.tap();
-    const used=new Set((subjectPlans[activeSubject]||[]).map(x=>x.tag));
-    const candidate=['',...data.tags].find(t=>!used.has(t));
-    setDraftTag(candidate??null);
-    setDraftMinutes(45);
-    setDraftDays(null);
-    setAskingAnother(false);
-    if(candidate===undefined)setTagEditor('goal');
-    triggerTransition(1);
+    moveSetup(1,()=>{
+      const used=new Set((subjectPlans[activeSubject]||[]).map(x=>x.tag));
+      const candidate=['',...setupTags].find(t=>!used.has(t));
+      setDraftTag(candidate??null);
+      setDraftMinutes(45);
+      setDraftDays(null);
+      setSelectedDayIdx(DAYS[0].idx);
+      setAskingAnother(false);
+      if(candidate===undefined)setTagEditor('goal');
+    });
   }
 
   function removeSubjectPlanEntry(sub,tagToRemove){
-    haptic.tap();
     const nextList=(subjectPlans[sub]||[]).filter(item=>item.tag!==tagToRemove);
-    setSubjectPlans(prev=>({...prev,[sub]:nextList}));
-    if(sub===activeSubject&&!nextList.length){setAskingAnother(false);triggerTransition(-1);}
+    const remove=()=>setSubjectPlans(prev=>({...prev,[sub]:nextList}));
+    if(sub===activeSubject&&!nextList.length){
+      moveSetup(-1,()=>{remove();setAskingAnother(false);});
+    }else{
+      haptic.tap();
+      remove();
+    }
   }
 
   async function pickSetupPdf(){
     haptic.tap();
     try{
-      const result=await Picker.getDocumentAsync({type:'application/pdf',copyToCacheDirectory:true});
-      if(!result.canceled){haptic.pick();setStagedAsset(result.assets[0]);}
+      const result=await Picker.getDocumentAsync({type:'application/pdf',copyToCacheDirectory:Platform.OS!=='android'});
+      if(!result.canceled){
+        haptic.pick();
+        setStagedAsset(result.assets[0]);
+        setGuideReaction({msg:'PDF hazır! Kitaplığında hangi derse koyacağımızı seç.',mood:'curious'});
+      }
     }catch(e){Alert.alert('PDF seçilemedi',e.message);}
   }
 
@@ -581,6 +784,7 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
       haptic.success();
       setAddedBooks(prev=>[{name:stagedAsset.name,subject:sub,tag:sub==='+'?'':bookTag},...prev]);
       setStagedAsset(null);
+      setGuideReaction({msg:'İlk kitabın rafta! Hazırsan başlayalım.',mood:'celebrate'});
     }catch(e){Alert.alert('Kitap eklenemedi',e.message);}
   }
 
@@ -594,95 +798,132 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
       reminder_enabled:cfg.reminderEnabled!==false,
       reminder_time:cfg.reminderTime||'19:00'
     })));
-    saveSetup({subjects:selSubjects,customSubjects:[...librarySubjects,...addedSubjects],plans});
+    saveSetup({subjects:selSubjects,customSubjects:[...librarySubjects,...addedSubjects],plans,profile,pendingTags});
     onFinish();
   }
 
-  const allSubjectChoices=[...new Set([...PRESET_SUBJECTS,...librarySubjects,...addedSubjects])];
+  const allSubjectChoices=[...new Set([...(path?.subjects||PRESET_SUBJECTS),...selSubjects,...librarySubjects,...addedSubjects])];
   const activeMeta=subjectMeta(activeSubject,dark);
   const ActiveIcon=activeMeta.Icon;
 
-  const mascotCopy=step===0
-    ?{msg:`Selam, ben ${DURI_NAME}! Çalışma köşemizi kuralım mı? Hangisi gözüne daha rahat geliyor?`,mood:'cheer'}
-    :step===1
-      ?{msg:'Bu aralar hangi derslere çalışıyorsun? Seç, sürelerine birlikte bakalım.',mood:'curious'}
-      :step===2
-        ?(askingAnother
-          ?{msg:`${activeSubject} tamam! Başka bir alt kategoriye de süre koyalım mı?`,mood:'celebrate'}
-          :{msg:`Sıra ${activeSubject} dersinde. Önce alt kategoriyi seç, sonra günde kaç dakika ayıracağını belirle.`,mood:'focus'})
-        :{msg:'Yaşasın, plan hazır! İlk kitabını ekleyelim mi?',mood:'celebrate'};
+  const mascotCopy=step===-2
+    ?{title:`Selam, ben ${DURI_NAME}!`,msg:'PDF’lerin ve çalışma planın için birlikte bir çalışma köşesi kuracağız.',mood:'cheer',gesture:'wave'}
+    :step===-1
+      ?{title:'Şu an ne için çalışıyorsun?',msg:'Sana uygun dersleri ve alt kategorileri önereyim. İstersen bu adımı atlayabilirsin.',mood:'curious'}
+      :step===0
+        ?{title:'Hangi dersleri çalışacaksın?',msg:'Birden fazla ders seçebilirsin.',mood:'curious'}
+        :step===1
+          ?{title:'Çalışma ortamın nasıl görünsün?',msg:'Temanı daha sonra ana ekrandan değiştirebilirsin.',mood:'cheer'}
+          :step===2
+            ?(askingAnother
+              ?{title:'Başka bir alt kategoriye de süre ayıralım mı?',msg:`${activeSubject} için bu hedef hazır.`,mood:'celebrate'}
+              :{title:`${activeSubject} için günde kaç dakika ayıralım?`,msg:'İstersen haftanın günlerine ayrı süreler verebilirsin.',mood:'focus'})
+            :{title:'Planın hazır!',msg:'İstersen ilk PDF kitabını şimdi ekleyebilirsin.',mood:'celebrate'};
 
-  const artStep=step===0?'theme':step===1?0:step===2?2:3;
+  const guideCopy=guideReaction||mascotCopy;
+  const guide=<SetupGuide title={mascotCopy.title} message={guideCopy.msg} mood={guideCopy.mood} cue={guideReaction||motion.scene}
+    gesture={guideCopy.gesture||(guideCopy.mood==='celebrate'?'celebrate':'nod')}
+    welcome={isWelcome} size={isWelcome?Math.min(spacious?228:186,Math.max(104,height*0.36)):spacious?80:62}
+    motionEnabled={motion.motionEnabled} leaving={motion.leaving}
+    onWave={()=>setGuideReaction({msg:'Çak bir kanat! Hazır olunca devam edelim.',mood:'cheer',gesture:'wave'})}/>;
 
   const stepContent=<>
-    {/* STEP 0: THEME PICKER */}
-    {step===0&&<View style={ts.card}>
-      <View style={ts.between}>
-        <Text accessibilityRole="header" style={ts.title}>Çalışma temanı seç</Text>
-        <View style={[layout.countBadge]}><Text style={layout.countText}>Adım 1</Text></View>
+    {step===-1&&<>
+      <View style={[ts.row,{gap:10}]}>
+        {STUDY_PATHS.map(item=>{
+          const selected=item===path;
+          const Icon=item.icon;
+          return <Pressable key={item.id} accessibilityRole="button" accessibilityState={{selected}}
+            onPress={()=>chooseProfile(selected?null:item)}
+            style={({pressed})=>[layout.subjectTile,{flexBasis:width>=720?'30%':width>=340?'46%':'100%',
+              minHeight:spacious?90:62,backgroundColor:selected?tc.violet:tc.paper,
+              borderColor:selected?tc.plumBright:tc.line,borderBottomColor:selected?tc.plumEdge:tc.btnLip},pressed&&layout.wizardPress]}>
+            {width>=560&&<View style={[layout.tileIcon,layout.wizardIcon,{backgroundColor:tc.lavender}]}><Icon size={22} color={tc.plum}/></View>}
+            <Text style={[layout.tileText,{flex:1},width<560&&{fontSize:15}]}>{item.label}</Text>
+            <View style={[layout.tileCheck,selected&&{backgroundColor:tc.plumBright,borderColor:tc.plumBright}]}>
+              {selected&&<SetupCheck motionEnabled={motion.motionEnabled}/>}
+            </View>
+          </Pressable>;
+        })}
       </View>
-      <Text style={ts.meta}>İstediğin zaman ana ekrandaki tema düğmesinden tek dokunuşla değiştirebilirsin.</Text>
-      <ThemeChoiceCards value={theme} onSelect={onSelectTheme} layout={layout}/>
+      {path&&<EntryMotion motionKey={path.id} style={setupCard}>
+        {options&&<>
+          <Text style={ts.field}>{path.grades?'Kaçıncı sınıftasın?':'Hangi sınava hazırlanıyorsun?'}</Text>
+          <View style={ts.row}>{options.map(option=><Button key={option} title={path.grades?`${option}. sınıf`:option}
+            selected={option===profile.focus} onPress={()=>chooseProfile(path,option)}/>)}</View>
+        </>}
+        {!!recommendations.length&&<>
+          <Text style={ts.field}>Önerilen alt kategoriler</Text>
+          <Text style={ts.meta}>Seçtiklerin tüm derslerde kullanılabilir. Genel her zaman hazır.</Text>
+          <View style={ts.row}>{recommendations.map(tag=>{
+            const existing=findExistingTag(tag);
+            const selected=pendingTags.includes(tag);
+            return existing?<View key={tag} style={layout.planItem}><Check size={16} color={tc.emerald}/><Text style={ts.field}>{existing} · Mevcut</Text></View>:
+              <CategoryChip key={tag} tag={tag} selected={selected} onPress={()=>setPendingTags(tags=>selected?tags.filter(t=>t!==tag):[...tags,tag])}/>;
+          })}</View>
+        </>}
+      </EntryMotion>}
+    </>}
+    {step===1&&<View style={setupCard}>
+      <ThemeChoiceCards spacious={spacious} value={theme} layout={layout} motionEnabled={motion.motionEnabled} onSelect={mode=>{
+        setGuideReaction({msg:mode==='dark'?'Koyu tema hazır. Sıra çalışma sürelerinde.':'Açık tema hazır. Sıra çalışma sürelerinde.',mood:'cheer'});
+        onSelectTheme(mode);
+      }}/>
+      <PlusThemeSample active={plusActive}/>
     </View>}
 
-    {/* STEP 1: SUBJECT PICKER */}
-    {step===1&&<View style={ts.card}>
-      <View style={ts.between}>
-        <Text accessibilityRole="header" style={ts.title}>Hangi dersleri çalışacaksın?</Text>
-        <View style={layout.countBadge}><Text style={layout.countText}>{selSubjects.length} seçili</Text></View>
-      </View>
-      <View style={layout.grid}>
+    {step===0&&<View style={layout.wizardScroll}>
+      <View style={layout.wizardSubjectList}>
         {allSubjectChoices.map(v=>{
           const active=selSubjects.includes(v);
           const meta=subjectMeta(v,dark);
           const Icon=meta.Icon;
-          return <View key={v} style={{flexBasis:'46%',flexGrow:1,minWidth:132,flexDirection:'row',alignItems:'center'}}>
+          return <View key={v} style={layout.wizardSubjectRow}>
           <Pressable accessibilityRole="button" accessibilityState={{selected:active}} onPress={()=>toggleSubject(v)}
             style={({pressed})=>[
               layout.subjectTile,
-              {flexBasis:0,minWidth:0},
+              {flexBasis:0,minWidth:0},spacious&&{minHeight:82,paddingHorizontal:16},
               {
-                backgroundColor:active?meta.bar:meta.tint,
-                borderColor:active?meta.bar:meta.edge,
-                borderBottomColor:active?meta.barLip:meta.lip
+                backgroundColor:active?tc.violet:tc.paper,
+                borderColor:active?tc.plumBright:tc.line,
+                borderBottomColor:active?tc.plumEdge:tc.btnLip
               },
-              pressed&&ts.pressed
+              pressed&&layout.wizardPress
             ]}>
-            <View style={[layout.tileIcon,{backgroundColor:active?'rgba(255,255,255,0.20)':(dark?'rgba(0,0,0,0.22)':'#FFFFFF')}]}>
-              <Icon size={17} color={active?'#FFFFFF':meta.accent} strokeWidth={2.2}/>
+            <View style={[layout.tileIcon,layout.wizardIcon,{backgroundColor:meta.tint}]}>
+              <Icon size={22} color={meta.accent} strokeWidth={2.2}/>
             </View>
             <View style={{flex:1,minWidth:0}}>
-              <Text numberOfLines={1} style={[layout.tileText,{color:active?'#FFFFFF':tc.ink}]}>{v}</Text>
-              <Text numberOfLines={1} style={[layout.tileDomain,{color:active?'rgba(255,255,255,0.82)':tc.muted}]}>{meta.domain}</Text>
+              <Text style={layout.tileText}>{v}</Text>
             </View>
-            <View style={[layout.tileCheck,active&&{backgroundColor:'rgba(255,255,255,0.25)',borderColor:'rgba(255,255,255,0.6)'}]}>
-              {active&&<Check size={12} color="#FFF" strokeWidth={3}/>}
+            <View style={[layout.tileCheck,active&&{backgroundColor:tc.plumBright,borderColor:tc.plumBright}]}>
+              {active&&<SetupCheck size={12} motionEnabled={motion.motionEnabled}/>}
             </View>
           </Pressable>
-          {!PRESET_SUBJECTS.includes(v)&&<CategoryTrash name={v} onPress={()=>onDeleteCategory('subject',v,()=>{
+          {!PRESET_SUBJECTS.includes(v)&&!path?.subjects.includes(v)&&<CategoryTrash name={v} onPress={()=>onDeleteCategory('subject',v,()=>{
             setAddedSubjects(prev=>prev.filter(name=>name!==v));
-            setSelSubjects(prev=>{const next=prev.filter(name=>name!==v);return next.length?next:['Matematik'];});
+            setSelSubjects(prev=>prev.filter(name=>name!==v));
             setSubjectPlans(prev=>{const next={...prev};delete next[v];return next;});
           })}/>}
           </View>;
         })}
       </View>
-      {!showAddSubj?<Button title="+ Başka ders ekle" icon={Plus} onPress={()=>setShowAddSubj(true)}/>:
+      {!showAddSubj?<Button size="large" style={layout.wizardAction} title="Başka ders ekle" icon={Plus} onPress={()=>setShowAddSubj(true)}/>:
       <View style={layout.inlineAdd}>
         <TextInput style={[ts.input,layout.flex]} autoFocus placeholder="Ders adı yaz (ör. Geometri)" placeholderTextColor={tc.muted} value={newSubject} onChangeText={setNewSubject} maxLength={40} onSubmitEditing={addCustomSubject}/>
-        <Button title="Ekle" primary onPress={addCustomSubject}/>
+        <Button size="large" style={layout.wizardAction} title="Ekle" primary onPress={addCustomSubject}/>
       </View>}
     </View>}
 
     {/* STEP 2: PER-SUBJECT SUBCATEGORY + DAILY MINUTES */}
-    {step===2&&!askingAnother&&<View style={ts.card}>
+    {step===2&&!askingAnother&&<View style={setupCard}>
       <View style={layout.subjectBanner}>
         <View style={[layout.bigSubjectIcon,{backgroundColor:activeMeta.tint,borderColor:activeMeta.edge,borderBottomColor:activeMeta.lip}]}>
           <ActiveIcon size={22} color={activeMeta.accent} strokeWidth={2.2}/>
         </View>
         <View style={{flex:1}}>
           <Text style={layout.kicker}>Ders {subjIndex+1} / {selSubjects.length}</Text>
-          <Text accessibilityRole="header" style={ts.title}>{activeSubject}</Text>
+          <Text accessibilityRole="header" style={setupTitle}>{activeSubject}</Text>
         </View>
       </View>
 
@@ -693,41 +934,97 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
         </ScrollView>
       </View>}
 
+      <View style={[ts.card,{gap:4,padding:12}]}>
+        <Text style={ts.field}>Alt kategori ne işe yarar?</Text>
+        <Text style={ts.meta}>Dersin içindeki ayrımdır. Örneğin Matematik için “Problemler”, “Geometri” ya da “TYT”. Hedeflerini ve kitaplarını buna göre gruplarsın, hangi konuya ne kadar süre ayırdığını ayrı ayrı görürsün. Gerek duymuyorsan “Genel” bırakabilirsin.</Text>
+      </View>
       <Text style={layout.subLabel}>1. Alt kategori seç</Text>
-      <Button title={draftTag===null?'Alt kategori seç':draftTag||'Genel'} icon={ChevronDown} onPress={()=>setTagEditor('goal')}/>
+      {recommendations.some(tag=>setupTags.includes(tag))?<View style={ts.row}>
+        {['',...recommendations.filter(tag=>setupTags.includes(tag))].map(tag=><CategoryChip key={tag} tag={tag}
+          selected={draftTag===tag} onPress={()=>selectDraftTag(tag)}/>)}
+        <Button title={draftTag&&!recommendations.includes(draftTag)?draftTag:'Diğer'} icon={ChevronDown} onPress={()=>setTagEditor('goal')}/>
+      </View>:<Button size="large" style={layout.wizardAction} title={draftTag===null?'Alt kategori seç':draftTag||'Genel'} icon={ChevronDown} onPress={()=>setTagEditor('goal')}/>}
 
       <Text style={layout.subLabel}>2. Günde kaç dakika çalışacaksın?</Text>
       <View style={layout.durationShowcase}>
-        <Pressable accessibilityRole="button" accessibilityLabel="15 dakika azalt" onPress={()=>{haptic.pick();changeDraftMinutes(Math.max(0,draftMinutes-15));}} style={({pressed})=>[layout.stepperBtn,pressed&&ts.pressed]}>
+        <Pressable accessibilityRole="button" accessibilityLabel="15 dakika azalt" onPress={()=>{haptic.pick();changeDraftMinutes(Math.max(0,draftMinutes-15));}} style={({pressed})=>[layout.stepperBtn,layout.wizardStepper,pressed&&ts.pressed]}>
           <Minus size={18} color={tc.plum}/>
         </Pressable>
         <Animated.View style={{alignItems:'center',transform:[{scale:numPopAnim}]}}>
           <Text style={layout.durationReadout}>{draftMinutes>0?formatMinutes(draftMinutes):'Hedefsiz'}</Text>
           <Text style={ts.meta}>{activeSubject}{draftTag?` › ${draftTag}`:' › Genel'}</Text>
         </Animated.View>
-        <Pressable accessibilityRole="button" accessibilityLabel="15 dakika artır" onPress={()=>{haptic.pick();changeDraftMinutes(Math.min(480,draftMinutes+15));}} style={({pressed})=>[layout.stepperBtn,pressed&&ts.pressed]}>
+        <Pressable accessibilityRole="button" accessibilityLabel="15 dakika artır" onPress={()=>{haptic.pick();changeDraftMinutes(Math.min(480,draftMinutes+15));}} style={({pressed})=>[layout.stepperBtn,layout.wizardStepper,pressed&&ts.pressed]}>
           <Plus size={18} color={tc.plum}/>
         </Pressable>
       </View>
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
         {QUICK_MINUTES.map(m=><Button key={m} title={`${m} dk`} hapticType="pick" selected={draftMinutes===m} onPress={()=>changeDraftMinutes(m)}/>)}
-        <Button title="Hedefsiz" hapticType="pick" selected={draftMinutes===0} onPress={()=>changeDraftMinutes(0)}/>
+        <Button size="large" style={layout.wizardAction} title="Hedefsiz" hapticType="pick" selected={draftMinutes===0} onPress={()=>changeDraftMinutes(0)}/>
       </ScrollView>
 
-      <Button title="Detaylı belirle" icon={CalendarDays}
-        onPress={()=>setDayEditor((draftDays||makeWeekDays(draftMinutes||60)).map(String))}/>
+      <View style={layout.dayDetails}>
+        <Pressable accessibilityRole="button" accessibilityState={{expanded:dayDetailsOpen}}
+          onPress={()=>{haptic.pick();if(dayDetailsOpen)Keyboard.dismiss();setDayDetailsOpen(open=>!open);}}
+          style={({pressed})=>[layout.dayDetailsToggle,pressed&&ts.pressed]}>
+          <CalendarDays size={16} color={tc.plum}/>
+          <Text style={[ts.field,layout.flex]}>Detaylı belirle</Text>
+          <ChevronDown size={16} color={tc.plum} style={dayDetailsOpen&&{transform:[{rotate:'180deg'}]}}/>
+        </Pressable>
+        {dayDetailsOpen&&<EntryMotion style={layout.dayDetailsBody}>
+          <View style={layout.dayDetailsRow}>
+            {DAYS.map(({idx,short,name})=>{
+              const selected=idx===selectedDayIdx;
+              const minutes=weekDraft[idx];
+              return <Pressable key={idx} accessibilityRole="button"
+                accessibilityLabel={`${name}, ${minutes>0?formatMinutes(minutes):'dinlenme'}`}
+                accessibilityState={{selected}} onPress={()=>{haptic.pick();setSelectedDayIdx(idx);}}
+                style={({pressed})=>[layout.dayDetailsCell,selected&&layout.dayPillActive,pressed&&ts.pressed]}>
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}
+                  style={[layout.dayDetailsName,selected&&layout.dayPillNameActive]}>{short}</Text>
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}
+                  style={[layout.dayPillMin,layout.dayDetailsMinutes,selected&&layout.dayPillMinActive]}>{minutes} dk</Text>
+              </Pressable>;
+            })}
+          </View>
+          <View style={layout.dayDetailsStepper}>
+            <Pressable accessibilityRole="button" accessibilityLabel={selectedDay.name+' süresini 1 dakika azalt'}
+              disabled={selectedDayMinutes===0}
+              onPress={()=>{haptic.pick();changeDraftDay(selectedDayIdx,selectedDayMinutes-1);}}
+              style={({pressed})=>[layout.stepperBtn,layout.wizardStepper,selectedDayMinutes===0&&{opacity:0.45},pressed&&ts.pressed]}>
+              <Minus size={17} color={tc.plum}/>
+            </Pressable>
+            <View style={layout.dayDetailsReadout}>
+              <Text style={ts.meta}>{selectedDay.name}</Text>
+              <Animated.View style={{transform:[{scale:dayPopAnim}]}}>
+                <Text style={ts.field} accessibilityLiveRegion="polite">{formatMinutes(selectedDayMinutes)}</Text>
+              </Animated.View>
+              <Button size="large" title="Dinlenme günü" icon={Moon} quiet style={[layout.wizardAction,layout.restDayButton,selectedDayMinutes!==0&&ts.quiet]}
+                selected={selectedDayMinutes===0} hapticType="pick"
+                onPress={()=>changeDraftDay(selectedDayIdx,selectedDayMinutes===0?(draftMinutes||DEFAULT_SETUP_MINUTES):0)}/>
+            </View>
+            <Pressable accessibilityRole="button" accessibilityLabel={selectedDay.name+' süresini 1 dakika artır'}
+              disabled={selectedDayMinutes===1440}
+              onPress={()=>{haptic.pick();changeDraftDay(selectedDayIdx,selectedDayMinutes+1);}}
+              style={({pressed})=>[layout.stepperBtn,layout.wizardStepper,selectedDayMinutes===1440&&{opacity:0.45},pressed&&ts.pressed]}>
+              <Plus size={17} color={tc.plum}/>
+            </Pressable>
+          </View>
+          {needsStudyDay&&<Text style={ts.meta}>En az bir güne süre seç veya Hedefsiz’i seç.</Text>}
+        </EntryMotion>}
+      </View>
     </View>}
 
     {/* STEP 2B: ADD ANOTHER SUBCATEGORY */}
-    {step===2&&askingAnother&&<View style={ts.card}>
+    {step===2&&askingAnother&&<View style={setupCard}>
       <View style={layout.subjectBanner}>
         <View style={[layout.bigSubjectIcon,{backgroundColor:activeMeta.tint,borderColor:activeMeta.edge,borderBottomColor:activeMeta.lip}]}>
           <ActiveIcon size={22} color={activeMeta.accent} strokeWidth={2.2}/>
         </View>
         <View style={{flex:1}}>
           <Text style={layout.kicker}>{activeSubject} · Kayıtlı hedefler</Text>
-          <Text accessibilityRole="header" style={ts.title}>Başka alt kategori ekleyelim mi?</Text>
+          <Text accessibilityRole="header" style={setupTitle}>Başka alt kategori ekleyelim mi?</Text>
         </View>
       </View>
 
@@ -744,12 +1041,12 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
         </View>)}
       </View>
 
-      <Button title="+ Başka alt kategoriye de süre koy" icon={Plus} onPress={addAnotherSubcategory}/>
+      <Button size="large" style={layout.wizardAction} title="+ Başka alt kategoriye de süre koy" icon={Plus} onPress={addAnotherSubcategory}/>
     </View>}
 
     {/* STEP 3: SUMMARY + OPTIONAL FIRST PDF */}
     {step===3&&<>
-      <View style={ts.card}>
+      <View style={setupCard}>
         <View style={ts.between}>
           <Text style={ts.field}>Oluşturduğun Çalışma Planı</Text>
           <View style={layout.countBadge}><Text style={layout.countText}>{selSubjects.length} ders</Text></View>
@@ -781,8 +1078,14 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
         </View>
       </View>
 
-      <View style={ts.card}>
-        <Pressable accessibilityRole="button" onPress={pickSetupPdf} style={({pressed})=>[layout.dropZone,pressed&&ts.pressed]}>
+      {!plusActive&&<View style={setupCard}>
+        <View style={ts.row}><Sparkles size={18} color={tc.plum}/><Text style={ts.field}>DersPDF Plus ile daha fazlası</Text></View>
+        <Text style={ts.meta}>Kurulum bitince arkadaşlarını davet ederek Plus’ı ücretsiz açabilirsin. İçinde şunlar var:</Text>
+        <PlusFeatureList/>
+      </View>}
+
+      <View style={setupCard}>
+        <Pressable accessibilityRole="button" onPress={pickSetupPdf} style={({pressed})=>[layout.dropZone,{minHeight:spacious?184:128},pressed&&ts.pressed]}>
           <View style={layout.dropIcon}><Upload size={20} color={tc.plum}/></View>
           <Text style={ts.field}>{stagedAsset?'Başka PDF seç':'İlk PDF kitabını seç (isteğe bağlı)'}</Text>
           <Text style={[ts.meta,layout.center]}>İstersen hemen ekle, istersen doğrudan başla</Text>
@@ -795,8 +1098,8 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
             {[...selSubjects,'+'].map(v=><SubjectPill key={v} subject={v} title={v==='+'?'+ Sonra düzenle':v} selected={bookSub===v} compact onPress={()=>{setBookSub(v);setBookTag(subjectPlans[v]?.[0]?.tag||'');}}/>)}
           </ScrollView>
           {bookSub==='+'?<View style={ts.row}><Switch trackColor={{true:tc.plumBright}} value={bookCounts} onValueChange={setBookCounts}/><Text style={[ts.bodyText,layout.flex]}>Çalışma süresine dahil et</Text></View>:
-          <Button title={bookTag||'Genel'} icon={ChevronDown} onPress={()=>setTagEditor('book')}/>}
-          <Button title="Kitaplığa ekle" icon={Check} primary onPress={publishStagedBook}/>
+          <Button size="large" style={layout.wizardAction} title={bookTag||'Genel'} icon={ChevronDown} onPress={()=>setTagEditor('book')}/>}
+          <Button size="large" style={layout.wizardAction} title="Kitaplığa ekle" icon={Check} primary onPress={publishStagedBook}/>
         </View>}
 
         {addedBooks.length>0&&<View style={{gap:6}}>
@@ -810,128 +1113,113 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
     </>}
   </>;
 
-  const footer=<View style={layout.wizardFooter}>
-    {step>0?<Button title="Geri" icon={ChevronLeft} quiet onPress={goBack}/>:<View/>}
-    {step===0?<Button title="Devam et" icon={ArrowRight} primary onPress={nextFromTheme}/>:
-    step===1?<Button title={`Devam et (${selSubjects.length} ders)`} icon={ArrowRight} primary onPress={nextFromSubjects}/>:
-    step===2?(askingAnother
-      ?<Button title={subjIndex<selSubjects.length-1?`Sıradaki: ${selSubjects[subjIndex+1]}`:'Özete geç'} icon={ArrowRight} primary onPress={advanceSubjectOrSummary}/>
-      :<Button title="İleri" icon={ArrowRight} primary disabled={draftTag===null&&draftMinutes>0} onPress={commitDraftAndAsk}/>):
-    <Button title="Başlayalım!" icon={Sparkles} primary hapticType="success" onPress={finish}/>}
-  </View>;
+  const primaryAction=isWelcome
+    ?{title:'Devam et',onPress:()=>moveSetup(1,()=>setStep(-1))}
+    :step===-1
+      ?{title:path?'Derslerimi seç':'Şimdilik atla',onPress:()=>moveSetup(1,()=>setStep(0)),disabled:!!options&&!profile.focus}
+    :step===0
+      ?{title:selSubjects.length?`Devam et · ${selSubjects.length} ders`:'Devam et',onPress:nextFromSubjects,disabled:!selSubjects.length}
+      :step===1
+        ?{title:'Süreleri belirle',onPress:nextFromTheme}
+        :step===2
+          ?(askingAnother
+            ?{title:subjIndex<selSubjects.length-1?`Sıradaki: ${selSubjects[subjIndex+1]}`:'Özete geç',onPress:advanceSubjectOrSummary}
+            :{title:'İleri',onPress:commitDraftAndAsk,disabled:needsStudyDay||(draftTag===null&&draftMinutes>0)})
+          :{title:'Başlayalım!',onPress:finish};
 
   return <SafeAreaView style={ts.root}>
     <AmbientCanvas/>
     <KeyboardAvoidingView style={layout.flex} behavior={Platform.OS==='ios'?'padding':undefined}>
-      {wide?<View style={layout.wizardShell}>
+      <View style={[layout.wizardShell,spacious&&layout.wizardSpacious]}>
         <View style={ts.between}>
           <BrandLockup compact/>
           <View style={ts.row}>
-            <Text style={layout.stepCountText}>{currentProgressStep} / {totalSteps}</Text>
+            {!isWelcome&&<Text style={layout.stepCountText}>{currentProgressStep} / {totalSteps}</Text>}
             {canCancel&&<Button title="Kapat" quiet onPress={onCancel}/>}
           </View>
         </View>
-        <View style={layout.smoothTrack}>
-          <Animated.View style={[layout.smoothFill,{width:progressAnim.interpolate({inputRange:[0,1],outputRange:['8%','100%']})}]}/>
-        </View>
-        <View style={layout.wizardStage}>
-          <View style={layout.wizardLeft}>
-            <SetupArt step={artStep}/>
-            <MascotBubble message={mascotCopy.msg} mood={mascotCopy.mood}/>
-            {step<2&&<View style={ts.card}>
-              <Text style={layout.kicker}>Kurulum adımları</Text>
-              <View style={layout.weekStrip}>
-                {[{n:0,label:'1. Tema'},{n:1,label:'2. Dersler'},{n:2,label:'3. Süreler'},{n:3,label:'4. PDF'}].map(item=>{
-                  const current=step===item.n;
-                  const passed=step>item.n;
-                  return <View key={item.n} style={[layout.weekDayBox,current&&layout.weekDayToday,passed&&{backgroundColor:tc.emeraldSoft,borderColor:tc.emerald,borderBottomColor:tc.emeraldLip}]}>
-                    <Text style={[layout.weekDayVal,{fontSize:11,color:passed?tc.emeraldInk:current?tc.plum:tc.muted}]}>{passed?'✓ ':''}{item.label}</Text>
-                  </View>;
-                })}
-              </View>
-            </View>}
-            {step>=2&&<View style={ts.card}>
-              <Text style={layout.kicker}>Seçili dersler</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
-                {selSubjects.map((sub,i)=>{
-                  const doneCount=(subjectPlans[sub]||[]).length;
-                  return <SubjectPill key={sub} subject={sub} compact selected={step===2&&i===subjIndex} badge={doneCount>0?`${doneCount}`:undefined} onPress={()=>{
-                    if(step===2){setSubjIndex(i);loadDraftForSubject(sub);triggerTransition(1);}
-                  }}/>;
-                })}
-              </ScrollView>
-            </View>}
-          </View>
-          <View style={layout.wizardRight}>
-            <ScrollView keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{gap:12,paddingBottom:8}}>
-              <Animated.View style={{gap:12,opacity:fadeAnim,transform:[{translateX:slideAnim},{scale:scaleAnim}]}}>
-                {stepContent}
-              </Animated.View>
-            </ScrollView>
-            {footer}
+        {!isWelcome&&<SetupProgress current={currentProgressStep} total={totalSteps} motionEnabled={motion.motionEnabled}/>}
+        <ScrollView ref={setupScroll} style={layout.flex} contentContainerStyle={[layout.wizardScroll,isWelcome&&layout.wizardCentered]}
+          onContentSizeChange={()=>{
+            if(step===-1&&revealOptions.current){
+              revealOptions.current=false;
+              setupScroll.current?.scrollToEnd({animated:motion.motionEnabled});
+            }
+          }}
+          keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+          <Animated.View pointerEvents={motion.leaving?'none':'auto'} style={[layout.wizardQuestion,motion.contentStyle]}>
+            {guide}
+            {step===2&&selSubjects.length>1&&<ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}
+              keyboardShouldPersistTaps="handled">
+              {selSubjects.map((sub,i)=>{
+                const doneCount=(subjectPlans[sub]||[]).length;
+                return <SubjectPill key={sub} subject={sub} compact selected={i===subjIndex} badge={doneCount>0?String(doneCount):undefined} onPress={()=>{
+                  if(i===subjIndex&&!askingAnother)return;
+                  Keyboard.dismiss();
+                  moveSetup(i<subjIndex?-1:1,()=>{setSubjIndex(i);loadDraftForSubject(sub);});
+                }}/>;
+              })}
+            </ScrollView>}
+            {stepContent}
+          </Animated.View>
+        </ScrollView>
+        <View style={layout.wizardFooter}>
+          <View style={layout.wizardFooterGroup}>
+            {step>-2&&(step!==-1||!canCancel)&&<Button size="large" style={layout.wizardAction}
+              title="Geri" icon={ChevronLeft} quiet disabled={motion.leaving} hapticType="none" onPress={goBack}/>}
+            <Button size="large" style={[layout.wizardAction,layout.wizardPrimary]} title={primaryAction.title}
+              icon={step===3?Sparkles:ArrowRight} primary disabled={motion.leaving||primaryAction.disabled}
+              hapticType="none" onPress={primaryAction.onPress}/>
           </View>
         </View>
-      </View>:
-      <ScrollView keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" contentContainerStyle={ts.sheet}>
-        <View style={ts.between}>
-          <BrandLockup compact/>
-          <View style={ts.row}>
-            <Text style={layout.stepCountText}>{currentProgressStep} / {totalSteps}</Text>
-            {canCancel&&<Button title="Kapat" quiet onPress={onCancel}/>}
-          </View>
-        </View>
-        <View style={layout.smoothTrack}>
-          <Animated.View style={[layout.smoothFill,{width:progressAnim.interpolate({inputRange:[0,1],outputRange:['8%','100%']})}]}/>
-        </View>
-        <Animated.View style={{gap:12,opacity:fadeAnim,transform:[{translateX:slideAnim},{scale:scaleAnim}]}}>
-          <SetupArt step={artStep}/>
-          <MascotBubble message={mascotCopy.msg} mood={mascotCopy.mood}/>
-          {stepContent}
-        </Animated.View>
-        {footer}
-      </ScrollView>}
+      </View>
     </KeyboardAvoidingView>
     {tagEditor&&<FloatingPanel title="Alt kategori seç" onClose={()=>{Keyboard.dismiss();setTagEditor(null);}}>
-      <CategoryEditor kind="tag" names={data.tags} selected={tagEditor==='book'?bookTag:draftTag}
+      <CategoryEditor kind="tag" names={setupTags} selected={tagEditor==='book'?bookTag:draftTag}
         onPick={value=>{Keyboard.dismiss();(tagEditor==='book'?setBookTag:selectDraftTag)(value);setTagEditor(null);}}
-        onAdd={name=>onAddTag(name)}
-        onDelete={name=>onDeleteCategory('tag',name,()=>{
-          if(draftTag===name)setDraftTag('');
-          if(bookTag===name)setBookTag('');
-          setSubjectPlans(prev=>Object.fromEntries(Object.entries(prev).map(([subject,entries])=>[subject,entries.filter(entry=>entry.tag!==name)])));
-        })}/>
-    </FloatingPanel>}
-    {dayEditor&&<FloatingPanel title="Günlük çalışma süreleri" onClose={()=>{Keyboard.dismiss();setDayEditor(null);}}
-      footer={<Button title="Uygula" primary disabled={!dayEditor.some(value=>Number(value)>0)} onPress={()=>{
-        const days=dayEditor.map(value=>Number(value)||0);
-        setDraftDays(days);
-        if(!draftMinutes)setDraftMinutes(days.find(Boolean));
-        Keyboard.dismiss();setDayEditor(null);
-      }}/>}>
-      <Text style={ts.meta}>Her gün için dakika gir. Dinlenme gününe 0 yaz.</Text>
-      {DAYS.map(({idx,short})=><View key={idx} style={ts.between}>
-        <Text style={ts.field}>{short}</Text>
-        <TextInput style={[ts.input,{width:96}]} accessibilityLabel={short+' çalışma dakikası'} keyboardType="number-pad"
-          value={dayEditor[idx]} maxLength={4} onChangeText={value=>{
-            const digits=value.replace(/\D/g,'');
-            setDayEditor(current=>current.map((day,index)=>index!==idx?day:Number(digits)>1440?'1440':digits));
-          }}/>
-      </View>)}
+        onAdd={name=>{
+          if(setupTags.some(tag=>tag.toLocaleLowerCase('tr')===name.trim().toLocaleLowerCase('tr'))){
+            Alert.alert('Bu alt kategori zaten listede.');return false;
+          }
+          return onAddTag(name);
+        }}
+        onDelete={name=>{
+          const remove=()=>{
+            setPendingTags(tags=>tags.filter(tag=>tag!==name));
+            if(draftTag===name)setDraftTag('');
+            if(bookTag===name)setBookTag('');
+            setAddedBooks(books=>books.map(book=>book.tag===name?{...book,tag:''}:book));
+            setSubjectPlans(prev=>Object.fromEntries(Object.entries(prev).map(([subject,entries])=>[subject,entries.filter(entry=>entry.tag!==name)])));
+          };
+          if(!data.tags.includes(name)&&!addedBooks.some(book=>book.tag===name))remove();
+          else onDeleteCategory('tag',name,remove);
+        }}/>
     </FloatingPanel>}
   </SafeAreaView>;
 }
 
-function Home({theme,onChangeTheme,onPreviewSplash}){
+function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plus,themeLibrary,themeActions,pendingInvite,onInviteAccepted}){
   const {c:tc,dark,s:ts}=useTheme();
-  const layout=LAYOUT_STYLES[theme];
+  const layout=useMemo(()=>tc===themes[theme]?LAYOUT_STYLES[theme]:makeLayout(tc),[tc,theme]);
 
   const [data,refresh]=useState(dashboard),[reader,setReader]=useState(null),[filter,setFilter]=useState('Tümü');
   const [setupOpen,setSetupOpen]=useState(!data.onboarded);
   const [form,setForm]=useState(null),[asset,setAsset]=useState(null),[editingBook,setEditingBook]=useState(null);
+  const [tour,setTour]=useState(null);
+  const tourStop=tour?DURI_TOUR[tour.index]:null;
+  const tourPanel=tour?.detail?tourStop.panel:null;
+  const tourTargets=useRef(Object.fromEntries(DURI_TOUR.map(({id})=>[id,{current:null}]))).current;
+  const openingTourPdf=useRef(false);
+  const shownInvite=useRef(null);
+  const plusReturnTo=useRef('settings');
   const [subject,setSubject]=useState('Matematik'),[tag,setTag]=useState(''),[counts,setCounts]=useState(true);
   const [goalHours,setGoalHours]=useState('1'),[goalMins,setGoalMins]=useState('0'),[goalDays,setGoalDays]=useState(()=>makeWeekDays(60,false));
   const [goalRemOn,setGoalRemOn]=useState(true),[goalRemTime,setGoalRemTime]=useState('19:00');
   const [tagFilter,setTagFilter]=useState(''),[customSubject,setCustomSubject]=useState(false);
+  const [customTag,setCustomTag]=useState(false),[newTagName,setNewTagName]=useState('');
+  const [goalTagEditorOpen,setGoalTagEditorOpen]=useState(false);
+  const [goalDetailOpen,setGoalDetailOpen]=useState(false);
+  const [goalSelectedDayIdx,setGoalSelectedDayIdx]=useState(DAYS[0].idx);
   const [fbKind,setFbKind]=useState('Öneri'),[fbText,setFbText]=useState('');
   const [rightTab,setRightTab]=useState('goals'); // 'goals' | 'reminders' | 'sessions'
   const [duriBreak,setDuriBreak]=useState(data.duriBreak);
@@ -952,12 +1240,18 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
   const [shareMarked,setShareMarked]=useState(true);
   const [shareLink,setShareLink]=useState('');
   const [shareBusy,setShareBusy]=useState(false);
+  const [shareProgress,setShareProgress]=useState(null);
 
   const homeAnim=useRef(new Animated.Value(0)).current;
   const libraryScroll=useRef(null);
+  const progressScroll=useRef(null);
   const libraryPosition=useRef({contentY:0,shelfY:0});
   const {width,height}=useWindowDimensions();
   const wide=width>height||width>=680;
+  const [gridWidth,setGridWidth]=useState(0);
+  const gridGap=layout.coverGrid.gap;
+  const columns=Math.max(1,Math.floor((gridWidth+gridGap)/(148+gridGap)));
+  const cardWidth=gridWidth?Math.min(204,Math.floor((gridWidth+gridGap)/columns)-gridGap):148;
   const subjects=[...new Set([...(data.subjects||['Matematik','Türkçe']),...data.books.map(b=>b.subject),...data.goals.map(g=>g.subject),'+'])];
   const tags=data.tags;
   const booksInFilter=data.books.filter(book=>filter==='Tümü'||book.subject===filter);
@@ -1020,13 +1314,97 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
     }
   },[setupOpen,reader,homeAnim]);
 
+  function openTour(fromSettings){
+    setForm(null);
+    setTour({index:0,detail:false,fromSettings});
+  }
+
+  function finishTour(fromSettings){
+    saveSettings({duriTourVersion:DURI_TOUR_VERSION});
+    refresh(dashboard());
+    setTour(null);
+    setForm(fromSettings?'settings':null);
+  }
+
+  function advanceTour(){
+    if(tour.index===DURI_TOUR.length-1){finishTour(tour.fromSettings);return;}
+    setTour({...tour,index:tour.index+1,detail:false});
+  }
+
+  function openCategories(){
+    setCategoryKind('subject');
+    setCategoriesOpen(true);
+  }
+
+  function openSettings(){
+    haptic.tap();
+    setForm('settings');
+  }
+
+  function openPlusForm(next,from='settings'){
+    plusReturnTo.current=from;
+    plus.clearMessage();
+    setForm(next);
+  }
+
+  function closePlusForm(){
+    Keyboard.dismiss();
+    setForm(plusReturnTo.current);
+  }
+
+  async function openTourTarget(){
+    if(openingTourPdf.current)return;
+    if(tourStop.id==='pdf'){
+      openingTourPdf.current=true;
+      try{if(!await pick())return;}finally{openingTourPdf.current=false;}
+    }else if(tourStop.id==='categories')openCategories();
+    else if(tourStop.id==='settings')openSettings();
+    setTour(current=>current?{...current,detail:true}:null);
+  }
+
+  const showTour=!!tour&&!tour.detail&&!form&&!categoriesOpen&&!reader&&!setupOpen;
+
   useEffect(()=>{
-    if(!form)return;
+    if(data.onboarded&&data.settings?.duriTourVersion!==DURI_TOUR_VERSION&&!setupCovered&&!setupOpen&&!reader&&!form&&!tour&&
+      (!pendingInvite||shownInvite.current===pendingInvite))openTour(false);
+  },[data.onboarded,data.settings?.duriTourVersion,setupCovered,setupOpen,reader,form,tour,pendingInvite]);
+
+  useEffect(()=>{
+    if(!showTour)return;
+    const {contentY,shelfY}=libraryPosition.current;
+    const shelfStop=tourStop.id==='pdf'||tourStop.id==='categories';
+    libraryScroll.current?.scrollTo({y:!wide&&shelfStop?Math.max(0,contentY+shelfY-24):0,animated:false});
+    if(wide&&!shelfStop)progressScroll.current?.scrollTo({y:0,animated:false});
+  },[showTour,tourStop?.id,wide,width,height]);
+
+  useEffect(()=>{
+    if(!tourPanel)return;
+    const panelClosed=tourPanel==='categories'?!categoriesOpen:!form;
+    if(panelClosed)advanceTour();
+  },[tourPanel,categoriesOpen,form]);
+
+  useEffect(()=>{
+    if(!form&&!showTour)return;
     const handler=BackHandler.addEventListener('hardwareBackPress',()=>{
-      Keyboard.dismiss();setForm(form==='feedback'?'settings':null);setEditingBook(null);return true;
+      Keyboard.dismiss();
+      if(goalTagEditorOpen){setGoalTagEditorOpen(false);return true;}
+      if(showTour){
+        if(tour.index>0)setTour({...tour,index:tour.index-1});else finishTour(tour.fromSettings);
+        return true;
+      }
+      if(form==='plus-theme'||form==='plus'){closePlusForm();return true;}
+      setForm(form==='feedback'?'settings':null);
+      setEditingBook(null);
+      return true;
     });
     return ()=>handler.remove();
-  },[form]);
+  },[form,goalTagEditorOpen,showTour,tour]);
+
+  useEffect(()=>{
+    if(setupOpen||reader||form||tour||!pendingInvite||shownInvite.current===pendingInvite)return;
+    shownInvite.current=pendingInvite;
+    openPlusForm('plus');
+  },[setupOpen,reader,form,tour,pendingInvite]);
 
   function stage(nextAsset){
     setSetupOpen(false);
@@ -1035,32 +1413,147 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
     setSubject(filter==='Tümü'?(subjects[0]||'+'):filter);
     setTag(shelfTag||'');
     setCustomSubject(false);
+    setCustomTag(false);
+    setGoalTagEditorOpen(false);
     setCounts(true);
     setForm('book');
   }
 
+  const bookReceiver=useBookReceiver(stage,!!reader);
   useEffect(()=>{
-    let alive=true;
-    async function receive(url){
-      if(!url)return;
-      const id=Linking.parse(url).queryParams?.id;
-      if(typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))return;
-      try{
-        const r=await fetch(relay()+'/'+id);
-        if(!r.ok)throw Error('Paylaşılan kitap bulunamadı.');
-        const file=new File(Paths.cache,id+'.pdf');file.write(new Uint8Array(await r.arrayBuffer()));
-        if(alive)stage({name:'Paylaşılan kitap.pdf',uri:file.uri});
-      }catch(e){if(alive)Alert.alert('Kitap alınamadı',e.message);}
-    }
-    Linking.getInitialURL().then(receive);
-    const sub=Linking.addEventListener('url',e=>receive(e.url));return()=>{alive=false;sub.remove();};
-  },[]);
+    if(form!=='book'||!asset?.shared)return;
+    return ()=>{
+      const file=new File(asset.uri);
+      if(file.exists)file.delete();
+    };
+  },[asset,form]);
 
   async function pick(){
     haptic.tap();
-    try{const result=await Picker.getDocumentAsync({type:'application/pdf',copyToCacheDirectory:true});
-      if(!result.canceled){haptic.pick();stage(result.assets[0]);}
+    try{const result=await Picker.getDocumentAsync({type:'application/pdf',copyToCacheDirectory:Platform.OS!=='android'});
+      if(!result.canceled){haptic.pick();stage(result.assets[0]);return true;}
     }catch(e){Alert.alert('PDF seçilemedi',e.message);}
+    return false;
+  }
+
+  // Takıldığım sorular: PDF'ler arası tek liste ve okuyucudaki ‹ 1 / N › gezinmesi (yalnızca Plus).
+  const [questionFocus,setQuestionFocus]=useState(null);
+  const [questionList,setQuestionList]=useState([]);
+  useEffect(()=>{setQuestionList(openQuestions());},[reader,form,data]);
+
+  // Duri'nin hafızası: çalışma alışkanlıkları, bekleyen sorular, tekrarlar ve sınav tarihi
+  const [memoryTick,setMemoryTick]=useState(0);
+  const memory=useMemo(()=>({...duriMemory(),reviews:listReviews()}),[data,reader,form,memoryTick]);
+  const dueReviews=memory.reviews.filter(item=>item.due<=Date.now());
+  const duriPts=useMemo(()=>duriPoints(),[data,reader,form,memoryTick]);
+  const exam=useMemo(()=>{
+    const st=data.settings||{};
+    if(!st.examDate||!st.examName)return null;
+    const [y,m,d]=String(st.examDate).split('-').map(Number);
+    const at=new Date(y,m-1,d).getTime();
+    if(!at)return null;
+    return {name:st.examName,at,days:Math.round((at-new Date().setHours(0,0,0,0))/86400000)};
+  },[data.settings]);
+  const [examPreset,setExamPreset]=useState(()=>{const n=data.settings?.examName;return !n?'YKS':['YKS','LGS','KPSS'].includes(n)?n:'Özel';});
+  const [examName,setExamName]=useState(()=>data.settings?.examName||'YKS');
+  const examParts=String(data.settings?.examDate||'').split('-');
+  const [examD,setExamD]=useState(()=>examParts[2]?String(Number(examParts[2])):'');
+  const [examM,setExamM]=useState(()=>examParts[1]?String(Number(examParts[1])):'');
+  const [examY,setExamY]=useState(()=>examParts[0]||'');
+  const notifyOpen=useRef(null);
+  function saveExam(){
+    const d=Number(examD),m=Number(examM),y=Number(examY),name=examName.trim();
+    const at=new Date(y,m-1,d);
+    if(!name){Alert.alert('Sınav adı gerekli','Sınavın adını yaz.');return;}
+    if(!d||!m||y<2024||at.getFullYear()!==y||at.getMonth()!==m-1||at.getDate()!==d){Alert.alert('Tarih geçersiz','Gün, ay ve yılı kontrol et.');return;}
+    if(at.getTime()<new Date().setHours(0,0,0,0)){Alert.alert('Tarih geçmiş','Gelecekteki bir tarih girmelisin.');return;}
+    Keyboard.dismiss();haptic.success();
+    saveSettings({examName:name,examDate:`${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`});
+    refresh(dashboard());
+    scheduleExamCountdown(name,at.getTime());
+  }
+  function removeExam(){
+    haptic.tap();
+    saveSettings({examName:'',examDate:''});
+    setExamD('');setExamM('');setExamY('');
+    refresh(dashboard());clearExamCountdown();
+  }
+  function openReviewAt(item){
+    haptic.tap();
+    savePage(item.bookId,item.page);
+    setForm(null);
+    setReader(bookForQuestion(item));
+  }
+  function doneReview(item){
+    haptic.success();
+    const next=completeReviewStep(item.id);
+    if(next)scheduleReview({id:item.id,title:item.title||item.name},next);else cancelNotification('review-'+item.id);
+    setMemoryTick(t=>t+1);
+  }
+  function dropReview(item){
+    haptic.tap();removeReview(item.id);cancelNotification('review-'+item.id);setMemoryTick(t=>t+1);
+  }
+  notifyOpen.current=payload=>{
+    if(!payload)return;
+    if(payload.kind==='review'){
+      const item=listReviews().find(r=>r.id===payload.id);
+      if(item)openReviewAt(item);else setForm('reviews');
+    }else if(payload.kind==='exam')setForm('settings');
+  };
+  useEffect(()=>onNotificationOpen(payload=>notifyOpen.current?.(payload)),[]);
+  function reviewDueText(due){
+    const n=Math.ceil((due-Date.now())/86400000);
+    return n<=0?'Bugün':n===1?'Yarın':`${n} gün sonra`;
+  }
+  const REASON_TIPS={
+    hesap:'Bu hafta en çok hesap hatası yaptın. Çözümü bitirince sonucu bir kez geri yerine koyarak kontrol etmeyi dene.',
+    bilgi:'Bu hafta en çok bilgi eksiği çıktı. Takıldığın konuları toparlayıp tekrar planlayalım.',
+    sure:'Bu hafta süre yetmedi dedin. Sorulara kısa zaman sınırı koyup hız çalışması yapabiliriz.',
+    dikkat:'Bu hafta dikkatsizlik öne çıktı. Soruyu iki kez okumak çok şey değiştirir.',
+  };
+  // Aynı gün içinde sabit kalan, günler arasında dönen hafıza cümlesi seçer.
+  function pickMemoryPrompt(extra){
+    if(exam&&exam.days===0)return {kind:'examToday',event:'examToday',mood:'cheer',details:{exam:exam.name}};
+    if(dueReviews.length)return {kind:'reviewDue',event:'reviewDue',mood:'focus',details:{count:dueReviews.length},cta:'Tekrarları aç',onCta:()=>setForm('reviews')};
+    const options=[];
+    if(extra)options.push(extra);
+    if(exam&&exam.days>0&&exam.days<=120)options.push({kind:exam.days<=30?'examSoon':'examFar',event:'exam',mood:'focus',details:{exam:exam.name,days:exam.days}});
+    if(plus.active&&memory.openQuestions>0)options.push({kind:'pendingQuestions',event:'pending'+memory.openQuestions,mood:'curious',details:{count:memory.openQuestions},cta:'Soruları aç',onCta:()=>setForm('stuck')});
+    if(memory.daysSinceStudy!==null&&memory.daysSinceStudy>=2)options.push({kind:'comeback',event:'comeback',mood:'curious',details:{days:memory.daysSinceStudy}});
+    if(memory.neglected.length)options.push({kind:'neglected',event:'neglected'+memory.neglected[0],mood:'curious',details:{lesson:memory.neglected[0]}});
+    if(memory.topReason&&REASON_TIPS[memory.topReason])options.push({kind:'reasonTip',event:'tip'+memory.topReason,mood:'calm',details:{tip:REASON_TIPS[memory.topReason]}});
+    if(!options.length)return null;
+    const now=new Date();
+    const dayOfYear=Math.floor((now-new Date(now.getFullYear(),0,0))/86400000);
+    return options[dayOfYear%options.length];
+  }
+  function bookForQuestion(item){
+    return data.books.find(b=>b.id===item.bookId)||{id:item.bookId,name:item.name,subject:item.subject,tag:item.tag,counts:item.counts};
+  }
+  function openQuestionAt(list,index){
+    const item=list[index];if(!item)return;
+    haptic.tap();
+    setQuestionFocus({list,index});
+    setForm(null);
+    setReader(bookForQuestion(item));
+  }
+  function goToQuestion(next){
+    if(!questionFocus)return;
+    const item=questionFocus.list[next];if(!item)return;
+    setQuestionFocus({list:questionFocus.list,index:next});
+    if(!reader||item.bookId!==reader.id)setReader(bookForQuestion(item));
+  }
+  function solveFocusedQuestion(id,reason=''){
+    solveQuestion(id,reason);
+    const remaining=openQuestions();
+    setQuestionList(remaining);
+    // PDF içinden çözüldü işaretlendiğinde gezinme açık değilse yalnızca liste güncellenir.
+    if(!questionFocus){return;}
+    if(!remaining.length){setQuestionFocus(null);return;}
+    const index=Math.min(questionFocus?.index??0,remaining.length-1);
+    const item=remaining[index];
+    setQuestionFocus({list:remaining,index});
+    if(reader&&item.bookId!==reader.id)setReader(bookForQuestion(item));
   }
 
   function openBook(b){
@@ -1135,7 +1628,47 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
     const sub=subjects.includes(defaultSubject)?defaultSubject:subjects[0]||'Matematik';
     loadGoal(sub,tags.includes(defaultTag)?defaultTag:'');
     setCustomSubject(false);
+    setCustomTag(false);
+    setNewTagName('');
+    setGoalTagEditorOpen(false);
+    setGoalDetailOpen(false);
+    setGoalSelectedDayIdx(DAYS[0].idx);
     setForm('goal');
+  }
+
+  function addCustomGoalTag(rawName){
+    const name=(rawName||'').trim();
+    if(!name)return false;
+    if(!addCategory('tag',name))return false;
+    setNewTagName('');
+    setCustomTag(false);
+    if(form==='goal')loadGoal(subject,name);
+    else setTag(name);
+    return true;
+  }
+
+  function applyGoalBaseMinutes(nextMin){
+    const clamped=Math.max(15,Math.min(1440,nextMin));
+    setGoalHours(String(Math.floor(clamped/60)));
+    setGoalMins(String(clamped%60));
+    setGoalDays(prev=>{
+      const anyActive=prev.some(x=>x>0);
+      return prev.map(x=>(x>0||!anyActive)?clamped:0);
+    });
+  }
+
+  function changeSingleGoalDay(dayIdx,nextMin){
+    const clamped=Math.max(0,Math.min(1440,nextMin));
+    setGoalDays(prev=>{
+      const next=prev.map((v,i)=>i===dayIdx?clamped:v);
+      const active=next.filter(v=>v>0);
+      if(active.length){
+        const refMin=next[dayIdx]>0?next[dayIdx]:active[0];
+        setGoalHours(String(Math.floor(refMin/60)));
+        setGoalMins(String(refMin%60));
+      }
+      return next;
+    });
   }
 
   const totalWorkedMs=data.totals.reduce((acc,row)=>acc+row.ms,0);
@@ -1161,6 +1694,13 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
     for(const b of data.books)map[b.subject]=(map[b.subject]||0)+1;
     return map;
   },[data.books]);
+
+  const orderedSubjects=useMemo(()=>{
+    const nonEmpty=subjects.filter(v=>(bookCountsBySub[v]||0)>0).sort((a,b)=>(bookCountsBySub[b]||0)-(bookCountsBySub[a]||0));
+    const emptyRegular=subjects.filter(v=>v!=='+'&&!(bookCountsBySub[v]>0));
+    const emptyPlus=subjects.includes('+')&&!(bookCountsBySub['+']>0)?['+']:[];
+    return ['Tümü',...nonEmpty,...emptyRegular,...emptyPlus];
+  },[subjects,bookCountsBySub]);
 
   const subjectGoalDoneMap=useMemo(()=>{
     const map={};
@@ -1262,11 +1802,15 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
     }
 
     const nextGoal=goalsToday.find(goal=>goal.remainingMin>0);
+    let nextGoalPrompt=null;
     if(nextGoal){
       const label=[nextGoal.subject==='+'?'+ Alanı':nextGoal.subject,nextGoal.tag].filter(Boolean).join(' · ');
-      return {kind:'nextGoal',event:nextGoal.id||label,mood:'focus',details:{lesson:label,time:formatMinutes(nextGoal.remainingMin)},
+      nextGoalPrompt={kind:'nextGoal',event:nextGoal.id||label,mood:'focus',details:{lesson:label,time:formatMinutes(nextGoal.remainingMin)},
         cta:'Dersteki kitapları aç',onCta:()=>openDuriShelf(nextGoal)};
     }
+    const memoryPrompt=pickMemoryPrompt(nextGoalPrompt);
+    if(memoryPrompt)return memoryPrompt;
+    if(nextGoalPrompt)return nextGoalPrompt;
     if(totalWorkedMs>0){
       return {kind:'workLogged',event:recentSession?.id,mood:'cheer',details:{time:formatDuration(totalWorkedMs)}};
     }
@@ -1276,11 +1820,11 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
   const coachingPrompt=getDuriPrompt();
   const duriKind=coachingPrompt.kind;
   const duriCue=JSON.stringify([todayStart,duriKind,coachingPrompt.event]);
-  const duriVisible=!reader&&!setupOpen&&!form&&!categoriesOpen;
+  const duriVisible=!reader&&!setupOpen&&!form&&!categoriesOpen&&!tour;
   useLayoutEffect(()=>{
     if(!duriVisible||lastDuriCue.current===duriCue)return;
     lastDuriCue.current=duriCue;
-    setDuriDialogue({cue:duriCue,index:nextDuriVariant(duriKind)});
+    setDuriDialogue({cue:duriCue,index:nextDuriVariant(duriKind),egg:rollEasterEgg(0.04)});
   },[duriCue,duriKind,duriVisible]);
   const longBreakAt=coachingPrompt.longBreakAt;
   useEffect(()=>{
@@ -1288,7 +1832,7 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
     const id=setTimeout(()=>refresh(dashboard()),Math.max(0,longBreakAt-Date.now()));
     return ()=>clearTimeout(id);
   },[duriKind,duriVisible,longBreakAt]);
-  const duriMessage=duriLine(duriKind,duriDialogue?.cue===duriCue?duriDialogue.index:0,coachingPrompt.details);
+  const duriMessage=duriDialogue?.cue===duriCue&&duriDialogue.egg?duriDialogue.egg:duriLine(duriKind,duriDialogue?.cue===duriCue?duriDialogue.index:0,coachingPrompt.details);
 
   const shown=shelfTag?booksInFilter.filter(book=>book.tag===shelfTag):booksInFilter;
   const visibleGoals=showAllGoals?breakdown:breakdown.slice(0,6);
@@ -1346,6 +1890,7 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
   async function executeHomeShare(qr){
     if(!shareBook)return;
     setShareBusy(true);
+    if(qr){setShareLink('');setShareProgress({});}
     try{
       let file=fileFor(shareBook.id);
       const state=bookAnnotationsState(shareBook.id);
@@ -1362,11 +1907,9 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
         file.write(await doc.save());
       }
       if(qr){
-        const response=await fetch(relay(),{method:'POST',headers:{'Content-Type':'application/pdf'},body:file});
-        if(!response.ok)throw Error(response.status===413?'En fazla 64 MB paylaşılabilir.':'Yerel paylaşım sunucusuna ulaşılamadı.');
-        const {id}=await response.json();
+        const link=await localShareLink(file,({bytesSent,totalBytes})=>setShareProgress({received:bytesSent,total:totalBytes}));
         haptic.success();
-        setShareLink(Linking.createURL('kitap',{queryParams:{id}}));
+        setShareLink(link);
       }else{
         await Sharing.shareAsync(file.uri,{mimeType:'application/pdf',UTI:'com.adobe.pdf'});
       }
@@ -1374,6 +1917,7 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
       Alert.alert('Paylaşım tamamlanamadı',e.message);
     }finally{
       setShareBusy(false);
+      setShareProgress(null);
     }
   }
 
@@ -1384,14 +1928,14 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
         <View style={layout.countBadge}><Text style={layout.countText}>{data.books.length}</Text></View>
       </View>
       <View style={ts.row}>
-        <Button title="Kategorileri yönet" icon={FolderOpen} onPress={()=>{setCategoryKind('subject');setCategoriesOpen(true);}}/>
-        <Button title="PDF ekle" icon={FilePlus2} primary onPress={pick}/>
+        <View ref={tourTargets.categories} collapsable={false}><Button title="Kategorileri yönet" icon={FolderOpen} onPress={openCategories}/></View>
+        <View ref={tourTargets.pdf} collapsable={false}><Button title="PDF ekle" icon={FilePlus2} primary onPress={pick}/></View>
       </View>
     </View>
 
     <View style={layout.filters}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
-        {['Tümü',...subjects].map(v=>{
+        {orderedSubjects.map(v=>{
           const count=bookCountsBySub[v];
           const done=v!=='Tümü'&&subjectGoalDoneMap[v]===true;
           return <SubjectPill key={v} subject={v} title={v==='+'?'+ Alanı':v} selected={filter===v}
@@ -1420,20 +1964,20 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
       <Button title={data.books.length?'Buraya PDF ekle':'İlk PDF’ini seç'} icon={FilePlus2} primary onPress={pick}/>
     </View>}
 
-    {shown.length>0&&<View style={layout.coverGrid}>
+    {shown.length>0&&<View style={layout.coverGrid} onLayout={e=>setGridWidth(e.nativeEvent.layout.width)}>
       {shown.map(b=>{
         const workedBookSub=data.detailedTotals.find(t=>t.subject===b.subject&&(t.tag||'')===(b.tag||''))?.ms||0;
         const meta=subjectMeta(b.subject,dark);
         const TagIcon=meta.Icon;
-        return <View key={b.id} style={[layout.coverCard,!wide&&{flexBasis:'47%'}]}>
+        return <View key={b.id} style={[layout.coverCard,{width:cardWidth}]}>
           <Pressable accessibilityRole="button" accessibilityLabel={`${b.name} kitabını aç`} style={({pressed})=>[layout.coverTapArea,pressed&&ts.pressed]} onPress={()=>openBook(b)}>
             <BookCoverVisual book={b} fillWidth capturing={activeCoverJob?.bookId===b.id}/>
             <View style={layout.coverMetaBlock}>
-              <Text numberOfLines={2} style={ts.bookTitle}>{b.name.replace(/\.pdf$/i,'')}</Text>
-              <View style={[ts.row,{gap:5}]}>
-                <View style={[layout.tagChip,{flexDirection:'row',alignItems:'center',gap:4,backgroundColor:meta.tint,borderColor:meta.edge}]}>
+              <Text numberOfLines={2} style={[ts.bookTitle,{lineHeight:19,minHeight:38}]}>{b.name.replace(/\.pdf$/i,'')}</Text>
+              <View style={[ts.row,{gap:5,flexWrap:'wrap'}]}>
+                <View style={[layout.tagChip,{maxWidth:'100%',flexDirection:'row',alignItems:'center',gap:4,backgroundColor:meta.tint,borderColor:meta.edge}]}>
                   <TagIcon size={10} color={meta.accent} strokeWidth={2.5}/>
-                  <Text numberOfLines={1} style={[layout.tagChipText,{color:meta.accent}]}>{b.subject==='+'?'+ Alanı':[b.subject,b.tag].filter(Boolean).join(' › ')}</Text>
+                  <Text numberOfLines={1} style={[layout.tagChipText,{flexShrink:1,color:meta.accent}]}>{b.subject==='+'?'+ Alanı':[b.subject,b.tag].filter(Boolean).join(' › ')}</Text>
                 </View>
                 {workedBookSub>0&&<Text style={[ts.meta,{fontSize:11,fontWeight:'700',color:tc.emerald}]}>{formatDuration(workedBookSub)}</Text>}
                 {b.subject==='+'&&!b.counts&&<Text style={[ts.meta,{fontSize:11}]}>Süre dışı</Text>}
@@ -1448,7 +1992,7 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
             </Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel={`${b.name} seçenekler`} onPress={()=>openOptionsModal(b)}
               style={({pressed})=>[layout.cardActBtn,{backgroundColor:tc.paperAlt,borderColor:tc.edge,borderBottomColor:tc.btnLip},pressed&&ts.pressed]}>
-              <MoreHorizontal size={12.5} color={tc.ink} strokeWidth={2.3}/>
+              {cardWidth>=180&&<MoreHorizontal size={12.5} color={tc.ink} strokeWidth={2.3}/>}
               <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78} style={[layout.cardActText,{color:tc.ink}]}>Seçenekler</Text>
             </Pressable>
           </View>
@@ -1472,16 +2016,33 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
         </View>)}
       </View>
       <View style={ts.between}>
-        <Text style={ts.meta}>{data.streak} günlük seri · {totalTodayGoalMin>0?`Bugün hedef ${formatMinutes(totalTodayGoalMin)}`:'Bugün için hedef kur'}</Text>
-        <Button title="Hedef düzenle" icon={Target} style={{minHeight:36,paddingVertical:6,paddingHorizontal:10}} onPress={()=>openGoalForm(filter,tagFilter)}/>
+        <Text style={ts.meta}>{data.streak} günlük seri</Text>
       </View>
     </View>}
   </View>;
 
   const progress=<View style={ts.section}>
+    {plus.active&&<Pressable accessibilityRole="button" accessibilityLabel={`Takıldığım Sorular, ${questionList.length}`}
+      onPress={()=>{haptic.tap();setForm('stuck');}}
+      style={({pressed})=>[{flexDirection:'row',alignItems:'center',gap:10,alignSelf:'flex-start',minHeight:50,paddingLeft:8,paddingRight:14,paddingVertical:7,
+        borderRadius:20,borderWidth:1.5,borderBottomWidth:5,borderColor:tc.plumBright,borderBottomColor:tc.plumEdge,backgroundColor:tc.plumBright},pressed&&ts.pressed]}>
+      <View style={{width:34,height:34,borderRadius:12,backgroundColor:'rgba(255,255,255,0.22)',alignItems:'center',justifyContent:'center'}}>
+        <HelpCircle size={18} color="#FFFFFF" strokeWidth={2.3}/>
+      </View>
+      <Text style={{color:'#FFFFFF',fontSize:15,fontWeight:'800',letterSpacing:0.1}}>Takıldığım Sorular</Text>
+      <View style={{minWidth:26,height:24,paddingHorizontal:8,borderRadius:12,backgroundColor:tc.apricot,alignItems:'center',justifyContent:'center'}}>
+        <Text style={{color:tc.selectedInk,fontSize:12,fontWeight:'900',fontVariant:['tabular-nums']}}>{questionList.length}</Text>
+      </View>
+    </Pressable>}
+    <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
+      {memory.reviews.length>0&&<QuickPill icon={Repeat} label="Tekrarlar" count={dueReviews.length||memory.reviews.length} alert={dueReviews.length>0} onPress={()=>{haptic.tap();setForm('reviews');}}/>}
+      <View ref={tourTargets.exams} collapsable={false}><QuickPill icon={Trophy} label="Deneme sonuçları" onPress={()=>{haptic.tap();setForm('exams');}}/></View>
+      <View ref={tourTargets.recap} collapsable={false}><QuickPill icon={Sparkles} label="Özetim" onPress={()=>{haptic.tap();setForm('recap');}}/></View>
+      <View ref={tourTargets.room} collapsable={false}><QuickPill icon={Star} label="Duri'nin odası" count={duriPts} onPress={()=>{haptic.tap();setForm('room');}}/></View>
+    </View>
     <View style={ts.hero}>
       <HeroArt/>
-      <View style={layout.heroSplit}>
+      <View ref={tourTargets.performance} collapsable={false} style={layout.heroSplit}>
         <View style={{flex:1,gap:5,minWidth:150}}>
           <View style={ts.between}>
             <View style={ts.row}><View style={layout.heroIcon}><Clock3 size={16} color={tc.apricot}/></View><Text style={ts.heroTitle}>Bugünkü performans</Text></View>
@@ -1491,6 +2052,7 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
           <Text style={layout.heroSub}>
             {totalTodayGoalMin>0?`Bugünkü hedef ${formatMinutes(totalTodayGoalMin)} · Kalan ${formatDuration(remainingTotalMs)}`:'Bugün için henüz hedef yok'}
           </Text>
+          {exam&&<ExamCountLine name={exam.name} at={exam.at} style={layout.heroSub}/>}
           <Text style={layout.heroSub}>Bu hafta: {formatDuration(weeklyWorkedMs)}{weeklyGoalMin>0?` / ${formatMinutes(weeklyGoalMin)} (%${weeklyPct})`:''} · {todaySessionCount} oturum</Text>
         </View>
         <ProgressRing size={88} stroke={9} progress={totalTodayGoalMin>0?overallPct:0} label={totalTodayGoalMin>0?`%${overallPct}`:'Hazır'} sub={totalTodayGoalMin>0?'bugün':'hedef kur'}/>
@@ -1502,15 +2064,12 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
           <Text style={layout.resumeKicker}>Son çalıştığın kitaba devam et</Text>
           <Text numberOfLines={1} style={layout.resumeTitle}>{data.books[0].name} · Sayfa {data.books[0].page}</Text>
         </View>
-        <ArrowRight size={16} color={tc.apricot}/>
+        <ArrowRight size={18} color="#291D35" strokeWidth={2.6}/>
       </Pressable>}
 
-      <View style={ts.row}>
-        <Button title="Hedef ekle" icon={Target} textColor="#4C1D95" style={layout.heroButton} onPress={()=>openGoalForm(filter,tagFilter)}/>
-      </View>
     </View>
 
-    <MascotBubble message={duriMessage} mood={coachingPrompt.mood}
+    <MascotBubble message={duriMessage} mood={coachingPrompt.mood} animate={duriVisible&&!optBook&&!shareBook}
       action={coachingPrompt.cta?<View style={{flexDirection:'row',flexWrap:'wrap',gap:6,marginTop:4}}>
         <Button title={coachingPrompt.cta} style={{minHeight:34,paddingVertical:5,paddingHorizontal:10}} onPress={coachingPrompt.onCta}/>
         {coachingPrompt.onBreak&&<Button title="Biraz mola" quiet style={{minHeight:34,paddingVertical:5,paddingHorizontal:10}} onPress={coachingPrompt.onBreak}/>}
@@ -1541,8 +2100,7 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
       <EntryMotion motionKey={rightTab}>
       {/* TAB 1: GOALS */}
       {rightTab==='goals'&&(!breakdown.length?<View style={{gap:8,paddingVertical:6}}>
-        <Text style={ts.meta}>Henüz ders hedefi veya bugünkü oturum kaydı yok. Hemen günlük bir hedef ekleyebilirsin.</Text>
-        <Button title="İlk hedefi ekle" icon={Target} primary onPress={()=>openGoalForm(filter,tagFilter)}/>
+        <Text style={ts.meta}>Henüz çalışma kaydı yok. Bir PDF açıp çalışmaya başla.</Text>
       </View>:
       <View style={{gap:10}}>
         <View style={layout.goalGrid}>
@@ -1618,15 +2176,17 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
     const pickedBreak=matchesReader(activeDuriBreak);
     const longBreak=matchesReader(latestToday)&&latestToday.id!==greetedDuriSession.current
       &&Date.now()-latestToday.end>=DURI_LONG_BREAK_MS;
-    return <ThemeProvider mode="light">
+    return <ThemeProvider mode="light" colors={readerColors}>
+      {bookReceiver}
       <SafeAreaView style={themes.light.canvas?{flex:1,backgroundColor:themes.light.canvas}:ts.root} edges={[]}>
-        <Reader book={reader} settings={data.settings}
+        <Reader key={reader.id} book={reader} settings={data.settings}
+          plusActive={plus.active} questionFocus={questionFocus} onQuestionStep={goToQuestion} onQuestionSolved={solveFocusedQuestion}
           returningFromDuriBreak={pickedBreak||longBreak}
           onDuriReturn={()=>{
             if(pickedBreak)updateDuriBreak(null);
             greetedDuriSession.current=latestToday?.id;
           }} back={()=>{
-          setReader(null);
+          setReader(null);setQuestionFocus(null);
           const next=dashboard();
           refresh(next);
           const nextWorked=next.totals.reduce((acc,row)=>acc+row.ms,0);
@@ -1639,19 +2199,46 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
   }
 
   if(setupOpen&&!form){
-    return <SetupWizard data={data} theme={theme} onSelectTheme={onChangeTheme} canCancel={data.onboarded}
+    return <>{bookReceiver}<SetupWizard data={data} theme={theme} onSelectTheme={onChangeTheme} canCancel={data.onboarded} covered={setupCovered} plusActive={plus.active}
       onCancel={()=>setSetupOpen(false)} onDeleteCategory={confirmCategoryDeletion} onAddTag={name=>addCategory('tag',name)}
-      onFinish={()=>{refresh(dashboard());setSetupOpen(false);}}/>;
+      onFinish={()=>{
+        refresh(dashboard());
+        setSetupOpen(false);
+        if(!data.onboarded&&!plus.active&&!pendingInvite)setForm('plus-intro');
+      }}/></>;
   }
 
   const editingGoalExists=form==='goal'&&data.goals.some(g=>g.subject===subject.trim()&&(g.tag||'')===(subject.trim()==='+'?'':(tag||'').trim()));
   const formTitle=form==='book'?'Kitaplığa ekle':form==='move'?'Kitabı taşı / düzenle':form==='categorize'?'Okumadan önce kategorile':'Günlük hedef';
 
-  const closeForm=()=>{Keyboard.dismiss();setForm(null);setEditingBook(null);};
+  const closeForm=()=>{Keyboard.dismiss();setForm(null);setEditingBook(null);setCustomTag(false);setGoalTagEditorOpen(false);setGoalDetailOpen(false);};
   const cfg=data.settings;
+  const plusForm=form==='plus'||form==='plus-theme';
+  const plusDestination=plus.active?'plus-theme':'plus';
+  const plusShortcut=!plus.active&&<PlusHomeShortcut onPress={()=>{
+    haptic.tap();
+    openPlusForm('plus',null);
+  }}/>;
+  const nextAppearance=plus.active?nextHomeTheme(theme,themeLibrary.activeId,themeLibrary.profiles):undefined;
+  // Aktif görünüm: Plus teması seçiliyse onun rengi, değilse açık/koyu.
+  const activeProfile=plus.active?themeLibrary.profiles.find(profile=>profile.id===themeLibrary.activeId):undefined;
+  const currentAppearance=activeProfile
+    ?{mode:theme,id:activeProfile.id,color:[activeProfile.colors?.accent,activeProfile.colors?.background].find(isThemeColor)}
+    :{mode:theme};
+  const openHomeThemes=()=>{haptic.tap();openPlusForm('plus-theme',null);};
+  const homeThemeControls=<View style={layout.mastThemeGroup}>
+    <ThemeToggle onToggle={onChangeTheme} next={nextAppearance} current={currentAppearance}/>
+    {plus.active&&(width>=1000?<Button title="Temalarım" icon={Palette} onPress={()=>openPlusForm('plus-theme',null)}/>:
+      <Pressable accessibilityRole="button" accessibilityLabel="Temalarım" onPress={openHomeThemes}
+        style={({pressed})=>[layout.setupBtn,pressed&&ts.pressed]}>
+        <Palette size={18} color={tc.plum}/>
+      </Pressable>)}
+  </View>;
   const settingsBody=<>
     <View style={ts.card}>
-      <View style={ts.between}><Text style={ts.field}>Görünüm</Text><ThemeToggle onToggle={onChangeTheme}/></View>
+      <View style={ts.between}><Text style={ts.field}>Görünüm</Text><ThemeToggle onToggle={onChangeTheme} next={nextAppearance} current={currentAppearance}/></View>
+      <Button title={plus.active?'Temalarım':'DersPDF Plus · Özel temalar'} icon={Palette}
+        onPress={()=>openPlusForm(plusDestination)}/>
       {__DEV__&&<Button title="Açılış animasyonunu göster" quiet onPress={onPreviewSplash}/>}
     </View>
     <View style={ts.card}>
@@ -1673,6 +2260,30 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
         <Switch trackColor={{true:tc.plumBright}} value={cfg.pencilQuickToggle!==false} onValueChange={v=>{haptic.pick();saveSettings({pencilQuickToggle:v});refresh(dashboard());}}/>
       </View>
     </View>
+    <View style={ts.card}>
+      <View style={ts.row}><CalendarClock size={18} color={tc.plum}/><Text style={ts.field}>Sınava geri sayım</Text></View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
+        {['YKS','LGS','KPSS','Özel'].map(n=><Button key={n} title={n} hapticType="pick" selected={examPreset===n}
+          onPress={()=>{setExamPreset(n);setExamName(n==='Özel'?'':n);}}/>)}
+      </ScrollView>
+      {examPreset==='Özel'&&<TextInput style={ts.input} accessibilityLabel="Sınav adı" placeholder="Sınavın adı" placeholderTextColor={tc.muted}
+        value={examName} onChangeText={setExamName} maxLength={24}/>}
+      <View style={ts.row}>
+        <TextInput style={[ts.input,{width:64,textAlign:'center'}]} accessibilityLabel="Gün" keyboardType="number-pad" maxLength={2}
+          placeholder="Gün" placeholderTextColor={tc.muted} value={examD} onChangeText={v=>setExamD(v.replace(/\D/g,''))}/>
+        <TextInput style={[ts.input,{width:64,textAlign:'center'}]} accessibilityLabel="Ay" keyboardType="number-pad" maxLength={2}
+          placeholder="Ay" placeholderTextColor={tc.muted} value={examM} onChangeText={v=>setExamM(v.replace(/\D/g,''))}/>
+        <TextInput style={[ts.input,{width:88,textAlign:'center'}]} accessibilityLabel="Yıl" keyboardType="number-pad" maxLength={4}
+          placeholder="Yıl" placeholderTextColor={tc.muted} value={examY} onChangeText={v=>setExamY(v.replace(/\D/g,''))}/>
+      </View>
+      <Text style={ts.meta}>Sınav tarihini resmî duyurudan kendin gir. {DURI_NAME} kalan güne göre öneri yapar ve 30, 7, 1 gün kala hatırlatır.</Text>
+      <View style={ts.row}>
+        <Button title="Kaydet" icon={Check} primary onPress={saveExam}/>
+        {!!exam&&<Button title="Kaldır" quiet onPress={removeExam}/>}
+      </View>
+    </View>
+    <Button title="Duri ile uygulama turu" icon={Sparkles} onPress={()=>openTour(true)}/>
+    {plus.active&&<Button title="DersPDF Plus" icon={Sparkles} onPress={()=>openPlusForm('plus')}/>}
     <Button title="Geri bildirim" icon={Share2} onPress={()=>setForm('feedback')}/>
   </>;
   const feedbackBody=<View style={{gap:10}}>
@@ -1712,60 +2323,127 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
           {customSubject&&<TextInput style={ts.input} accessibilityLabel="Yeni ders adı" placeholder="Yeni ders adı" placeholderTextColor={tc.muted} value={subject} onChangeText={setSubject} maxLength={60}/>}
         </View>
 
-        <View style={ts.card}>
-          {subject.trim()==='+'?form==='goal'?null:
+        {(subject.trim()!=='+'||form!=='goal')&&<View style={ts.card}>
+          {subject.trim()==='+'?
           <View style={ts.row}><Switch accessibilityLabel="Çalışma süresine dahil et" trackColor={{true:tc.plumBright}} value={counts} onValueChange={v=>{haptic.pick();setCounts(v);}}/><Text style={[ts.bodyText,layout.flex]}>Çalışma süresine ve + alanı hedefine dahil et</Text></View>:
-          <><View style={ts.row}><LibraryBig size={18} color={tc.plum}/><Text style={ts.field}>Alt kategori</Text></View>
-          <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
-            {['',...tags].map(v=>{
-              const g=data.goals.find(item=>item.subject===subject.trim()&&(item.tag||'')===v);
-              const gMin=g?targetForDay(g,data.todayDow):0;
-              return <CategoryChip key={v||'yok'} tag={v} title={v||'Genel'} selected={tag===v} added={gMin>0} badge={gMin>0?formatMinutes(gMin):undefined}
-                onPress={()=>{Keyboard.dismiss();if(form==='goal'){if(tag!==v)loadGoal(subject,v);}else setTag(v);}}/>;
-            })}
-          </ScrollView></>}
-        </View>
-
-        {form==='goal'&&<View style={ts.card}>
-          <View style={ts.row}><Clock3 size={18} color={tc.plum}/><Text style={ts.field}>Günde kaç dakika çalışacaksın?</Text></View>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
-            {QUICK_MINUTES.map(m=>{
-              const curr=(parseInt(goalHours||'0',10)||0)*60+(parseInt(goalMins||'0',10)||0);
-              return <Button key={m} title={`${m} dk`} hapticType="pick" selected={curr===m} onPress={()=>{
-                setGoalHours(String(Math.floor(m/60)));setGoalMins(String(m%60));
-                setGoalDays(prev=>prev.map(x=>x>0?m:0));
-              }}/>;
-            })}
-          </ScrollView>
-          <View style={layout.timeRow}>
-            <View style={layout.timeBox}><Text style={ts.meta}>Saat</Text><TextInput style={ts.input} accessibilityLabel="Saat" keyboardType="number-pad" value={goalHours} onChangeText={v=>{setGoalHours(v);const tot=(parseInt(v||'0',10)||0)*60+(parseInt(goalMins||'0',10)||0);if(tot>0)setGoalDays(prev=>prev.map(x=>x>0?tot:0));}} maxLength={2}/></View>
-            <View style={layout.timeBox}><Text style={ts.meta}>Dakika</Text><TextInput style={ts.input} accessibilityLabel="Dakika" keyboardType="number-pad" value={goalMins} onChangeText={v=>{setGoalMins(v);const tot=(parseInt(goalHours||'0',10)||0)*60+(parseInt(v||'0',10)||0);if(tot>0)setGoalDays(prev=>prev.map(x=>x>0?tot:0));}} maxLength={2}/></View>
-          </View>
-
-          <Text style={layout.subLabel}>Günlere göre çalışma (0 dk = boş gün)</Text>
-          <View style={layout.daysRow}>
-            {DAYS.map(d=>{
-              const currMin=(parseInt(goalHours||'0',10)||0)*60+(parseInt(goalMins||'0',10)||0);
-              const active=goalDays[d.idx]>0;
-              return <Pressable key={d.idx} accessibilityRole="button" accessibilityState={{selected:active}}
-                onPress={()=>{haptic.pick();setGoalDays(prev=>prev.map((v,i)=>i===d.idx?(v>0?0:Math.max(1,currMin)):v));}}
-                style={({pressed})=>[layout.dayPill,active&&layout.dayPillActive,pressed&&ts.pressed]}>
-                <Text style={[layout.dayPillName,active&&layout.dayPillNameActive]}>{d.short}</Text>
-                <Text style={[layout.dayPillMin,active&&layout.dayPillMinActive]}>{active?formatMinutes(goalDays[d.idx]):'0 dk'}</Text>
-              </Pressable>;
-            })}
-          </View>
-
-          <View style={layout.reminderBox}>
+          <>
             <View style={ts.between}>
-              <View style={ts.row}>{goalRemOn?<Bell size={16} color={tc.plum}/>:<BellOff size={16} color={tc.muted}/>}<Text style={ts.field}>Hatırlatma (hedef tamamlanmadıysa)</Text></View>
-              <Switch trackColor={{true:tc.plumBright}} value={goalRemOn} onValueChange={v=>{haptic.pick();setGoalRemOn(v);}}/>
+              <View style={ts.row}><LibraryBig size={18} color={tc.plum}/><Text style={ts.field}>Alt kategori</Text></View>
+              {form==='goal'&&<Button title="Yönet" icon={Settings2} quiet style={{minHeight:32,paddingVertical:4,paddingHorizontal:8}} onPress={()=>{Keyboard.dismiss();setGoalTagEditorOpen(true);}}/>}
             </View>
-            {goalRemOn&&<ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
-              {REMINDER_TIMES.map(t=><Button key={t} title={t} hapticType="pick" selected={goalRemTime===t} onPress={()=>setGoalRemTime(t)}/>)}
-            </ScrollView>}
-          </View>
+            <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
+              {['',...tags].map(v=>{
+                const g=data.goals.find(item=>item.subject===subject.trim()&&(item.tag||'')===v);
+                const gMin=g?targetForDay(g,data.todayDow):0;
+                return <CategoryChip key={v||'yok'} tag={v} title={v||'Genel'} selected={tag===v} added={gMin>0} badge={gMin>0?formatMinutes(gMin):undefined}
+                  onPress={()=>{Keyboard.dismiss();setCustomTag(false);if(form==='goal'){if(tag!==v)loadGoal(subject,v);}else setTag(v);}}/>;
+              })}
+              {form==='goal'&&<Button title="Yeni alt kategori" icon={Plus} hapticType="pick" selected={customTag}
+                onPress={()=>{setCustomTag(v=>!v);setNewTagName('');}}/>}
+            </ScrollView>
+            {form==='goal'&&customTag&&<View style={layout.inlineAdd}>
+              <TextInput style={[ts.input,layout.flex]} autoFocus accessibilityLabel="Yeni alt kategori adı"
+                placeholder="Alt kategori adı (ör. Problemler)" placeholderTextColor={tc.muted}
+                value={newTagName} onChangeText={setNewTagName} maxLength={60}
+                returnKeyType="done" onSubmitEditing={()=>{if(newTagName.trim())addCustomGoalTag(newTagName);}}/>
+              <Button title="Ekle" icon={Plus} primary disabled={!newTagName.trim()} onPress={()=>addCustomGoalTag(newTagName)}/>
+            </View>}
+          </>}
         </View>}
+
+        {form==='goal'&&(() => {
+          const currMin=Math.max(0,(parseInt(goalHours||'0',10)||0)*60+(parseInt(goalMins||'0',10)||0));
+          const selDay=DAYS.find(d=>d.idx===goalSelectedDayIdx)||DAYS[0];
+          const selDayMin=goalDays[goalSelectedDayIdx]||0;
+          return <View style={ts.card}>
+            <View style={ts.row}><Clock3 size={18} color={tc.plum}/><Text style={ts.field}>Günde kaç dakika çalışacaksın?</Text></View>
+            <View style={layout.durationShowcase}>
+              <Pressable accessibilityRole="button" accessibilityLabel="15 dakika azalt"
+                onPress={()=>{haptic.pick();applyGoalBaseMinutes(Math.max(15,currMin-15));}}
+                style={({pressed})=>[layout.stepperBtn,pressed&&ts.pressed]}>
+                <Minus size={18} color={tc.plum}/>
+              </Pressable>
+              <View style={{alignItems:'center'}}>
+                <Text style={layout.durationReadout}>{currMin>0?formatMinutes(currMin):'15 dk'}</Text>
+                <Text style={ts.meta}>{subject.trim()==='+'?'+ Alanı (Ortak)':(subject||'Ders')}{subject.trim()!=='+'?(tag?` › ${tag}`:' › Genel'):''}</Text>
+              </View>
+              <Pressable accessibilityRole="button" accessibilityLabel="15 dakika artır"
+                onPress={()=>{haptic.pick();applyGoalBaseMinutes(Math.min(480,currMin+15));}}
+                style={({pressed})=>[layout.stepperBtn,pressed&&ts.pressed]}>
+                <Plus size={18} color={tc.plum}/>
+              </Pressable>
+            </View>
+
+            <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
+              {QUICK_MINUTES.map(m=><Button key={m} title={`${m} dk`} hapticType="pick" selected={currMin===m} onPress={()=>applyGoalBaseMinutes(m)}/>)}
+            </ScrollView>
+
+            <Text style={layout.subLabel}>Günlere göre çalışma (0 dk = boş gün)</Text>
+            <View style={layout.daysRow}>
+              {DAYS.map(d=>{
+                const active=goalDays[d.idx]>0;
+                const focused=goalDetailOpen&&goalSelectedDayIdx===d.idx;
+                return <Pressable key={d.idx} accessibilityRole="button" accessibilityState={{selected:goalDetailOpen?focused:active}}
+                  onPress={()=>{
+                    haptic.pick();
+                    if(goalDetailOpen)setGoalSelectedDayIdx(d.idx);
+                    else changeSingleGoalDay(d.idx,active?0:Math.max(15,currMin));
+                  }}
+                  style={({pressed})=>[layout.dayPill,active&&layout.dayPillActive,focused&&{borderColor:tc.apricot,borderWidth:2},pressed&&ts.pressed]}>
+                  <Text numberOfLines={1} style={[layout.dayPillName,active&&layout.dayPillNameActive]}>{d.short}</Text>
+                  <Text numberOfLines={1} style={[layout.dayPillMin,active&&layout.dayPillMinActive]}>{active?formatMinutes(goalDays[d.idx]):'0 dk'}</Text>
+                </Pressable>;
+              })}
+            </View>
+
+            <View style={layout.dayDetails}>
+              <Pressable accessibilityRole="button" accessibilityState={{expanded:goalDetailOpen}}
+                onPress={()=>{haptic.pick();if(goalDetailOpen)Keyboard.dismiss();setGoalDetailOpen(v=>!v);}}
+                style={({pressed})=>[layout.dayDetailsToggle,pressed&&ts.pressed]}>
+                <CalendarDays size={16} color={tc.plum}/>
+                <Text style={[ts.field,layout.flex]}>Detaylı belirle (günlük / saat-dk)</Text>
+                <ChevronDown size={16} color={tc.plum} style={goalDetailOpen&&{transform:[{rotate:'180deg'}]}}/>
+              </Pressable>
+              {goalDetailOpen&&<EntryMotion style={layout.dayDetailsBody}>
+                <View style={layout.dayDetailsStepper}>
+                  <Pressable accessibilityRole="button" accessibilityLabel={selDay.name+' süresini 1 dakika azalt'}
+                    disabled={selDayMin===0}
+                    onPress={()=>{haptic.pick();changeSingleGoalDay(goalSelectedDayIdx,selDayMin-1);}}
+                    style={({pressed})=>[layout.stepperBtn,selDayMin===0&&{opacity:0.45},pressed&&ts.pressed]}>
+                    <Minus size={17} color={tc.plum}/>
+                  </Pressable>
+                  <View style={layout.dayDetailsReadout}>
+                    <Text style={ts.meta}>{selDay.name} · gün seçmek için yukarıdaki güne dokun</Text>
+                    <Text style={ts.field}>{selDayMin>0?formatMinutes(selDayMin):'Dinlenme (0 dk)'}</Text>
+                    <Button title="Dinlenme günü" icon={Moon} quiet style={[layout.restDayButton,selDayMin!==0&&ts.quiet]}
+                      selected={selDayMin===0} hapticType="pick"
+                      onPress={()=>changeSingleGoalDay(goalSelectedDayIdx,selDayMin===0?Math.max(15,currMin):0)}/>
+                  </View>
+                  <Pressable accessibilityRole="button" accessibilityLabel={selDay.name+' süresini 1 dakika artır'}
+                    disabled={selDayMin===1440}
+                    onPress={()=>{haptic.pick();changeSingleGoalDay(goalSelectedDayIdx,selDayMin+1);}}
+                    style={({pressed})=>[layout.stepperBtn,selDayMin===1440&&{opacity:0.45},pressed&&ts.pressed]}>
+                    <Plus size={17} color={tc.plum}/>
+                  </Pressable>
+                </View>
+                <View style={layout.timeRow}>
+                  <View style={layout.timeBox}><Text style={ts.meta}>Saat</Text><TextInput style={ts.input} accessibilityLabel="Saat" keyboardType="number-pad" value={goalHours} onChangeText={v=>{setGoalHours(v);const tot=(parseInt(v||'0',10)||0)*60+(parseInt(goalMins||'0',10)||0);if(tot>0)setGoalDays(prev=>prev.map(x=>x>0?tot:0));}} maxLength={2}/></View>
+                  <View style={layout.timeBox}><Text style={ts.meta}>Dakika</Text><TextInput style={ts.input} accessibilityLabel="Dakika" keyboardType="number-pad" value={goalMins} onChangeText={v=>{setGoalMins(v);const tot=(parseInt(goalHours||'0',10)||0)*60+(parseInt(v||'0',10)||0);if(tot>0)setGoalDays(prev=>prev.map(x=>x>0?tot:0));}} maxLength={2}/></View>
+                </View>
+              </EntryMotion>}
+            </View>
+
+            <View style={layout.reminderBox}>
+              <View style={ts.between}>
+                <View style={ts.row}>{goalRemOn?<Bell size={16} color={tc.plum}/>:<BellOff size={16} color={tc.muted}/>}<Text style={ts.field}>Hatırlatma (hedef tamamlanmadıysa)</Text></View>
+                <Switch trackColor={{true:tc.plumBright}} value={goalRemOn} onValueChange={v=>{haptic.pick();setGoalRemOn(v);}}/>
+              </View>
+              {goalRemOn&&<ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
+                {REMINDER_TIMES.map(t=><Button key={t} title={t} hapticType="pick" selected={goalRemTime===t} onPress={()=>setGoalRemTime(t)}/>)}
+              </ScrollView>}
+            </View>
+          </View>;
+        })()}
 
   </>;
   const editorActions=<>
@@ -1777,24 +2455,26 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
 
   return <SafeAreaView style={ts.root}>
     <AmbientCanvas/>
-    <View style={{flex:1}} accessibilityElementsHidden={!!form||categoriesOpen} importantForAccessibility={form||categoriesOpen?'no-hide-descendants':'auto'}>
+    <View style={{flex:1}} accessibilityElementsHidden={!!form||categoriesOpen||showTour}
+      importantForAccessibility={form||categoriesOpen||showTour?'no-hide-descendants':'auto'}>
     {wide?<Animated.View style={[layout.landscapeWrap,layout.landscapeSplit,{opacity:homeAnim,transform:[{translateY:homeAnim.interpolate({inputRange:[0,1],outputRange:[12,0]})}]}]}>
-      <ScrollView ref={libraryScroll} style={{flex:1}} contentContainerStyle={layout.colPad} showsVerticalScrollIndicator={false}>
+      <ScrollView ref={libraryScroll} style={layout.colLeft} contentContainerStyle={layout.colPadL} showsVerticalScrollIndicator={false}>
         <View style={layout.leftColHead}>
-          <BrandLockup/>
+          <BrandLockup compact={width<860}/>
           <View style={layout.mastRight}>
-            <ThemeToggle onToggle={onChangeTheme}/>
-            <Pressable accessibilityRole="button" accessibilityLabel="Koçluk ayarları ve tema" onPress={()=>{haptic.tap();setForm('settings');}} style={({pressed})=>[layout.setupBtn,pressed&&ts.pressed]}>
+            {homeThemeControls}
+            <Pressable ref={tourTargets.settings} collapsable={false} accessibilityRole="button" accessibilityLabel="Koçluk ayarları ve tema" onPress={openSettings} style={({pressed})=>[layout.setupBtn,pressed&&ts.pressed]}>
               <Settings2 size={18} color={tc.plum}/>
             </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel="Programım" onPress={()=>{haptic.tap();setSetupOpen(true);}} style={({pressed})=>[layout.setupBtn,pressed&&ts.pressed]}>
+            <Pressable ref={tourTargets.program} collapsable={false} accessibilityRole="button" accessibilityLabel="Programım" onPress={()=>{haptic.tap();setSetupOpen(true);}} style={({pressed})=>[layout.setupBtn,pressed&&ts.pressed]}>
               <CalendarDays size={18} color={tc.plum}/>
             </Pressable>
           </View>
         </View>
+        {plusShortcut}
         {shelf}
       </ScrollView>
-      <ScrollView style={{flex:1}} contentContainerStyle={layout.colPad} showsVerticalScrollIndicator={false}>
+      <ScrollView ref={progressScroll} style={layout.colRight} contentContainerStyle={layout.colPadR} showsVerticalScrollIndicator={false}>
         {progress}
       </ScrollView>
     </Animated.View>:
@@ -1802,15 +2482,16 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
       <View style={ts.mast}>
         <BrandLockup compact/>
         <View style={layout.mastRight}>
-          <ThemeToggle onToggle={onChangeTheme}/>
-          <Pressable accessibilityRole="button" accessibilityLabel="Koçluk ayarları ve tema" onPress={()=>{haptic.tap();setForm('settings');}} style={({pressed})=>[layout.setupBtn,pressed&&ts.pressed]}>
+          {homeThemeControls}
+          <Pressable ref={tourTargets.settings} collapsable={false} accessibilityRole="button" accessibilityLabel="Koçluk ayarları ve tema" onPress={openSettings} style={({pressed})=>[layout.setupBtn,pressed&&ts.pressed]}>
             <Settings2 size={18} color={tc.plum}/>
           </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="Programım" onPress={()=>{haptic.tap();setSetupOpen(true);}} style={({pressed})=>[layout.setupBtn,pressed&&ts.pressed]}>
+          <Pressable ref={tourTargets.program} collapsable={false} accessibilityRole="button" accessibilityLabel="Programım" onPress={()=>{haptic.tap();setSetupOpen(true);}} style={({pressed})=>[layout.setupBtn,pressed&&ts.pressed]}>
             <CalendarDays size={18} color={tc.plum}/>
           </Pressable>
         </View>
       </View>
+      {plusShortcut}
       <Animated.View onLayout={e=>{libraryPosition.current.contentY=e.nativeEvent.layout.y;}}
         style={{gap:14,opacity:homeAnim,transform:[{translateY:homeAnim.interpolate({inputRange:[0,1],outputRange:[14,0]})}]}}>
         {progress}
@@ -1826,7 +2507,7 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
     <Modal visible={!!optBook} transparent animationType="fade" onRequestClose={()=>setOptBook(null)}>
       <KeyboardAvoidingView style={layout.modalBackdrop} behavior={Platform.OS==='ios'?'padding':undefined}>
         <Pressable style={StyleSheet.absoluteFill} onPress={()=>setOptBook(null)} accessibilityElementsHidden/>
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={layout.modalScroll} showsVerticalScrollIndicator={false}>
+        <ScrollView style={{width:'100%'}} keyboardShouldPersistTaps="handled" contentContainerStyle={layout.modalScroll} showsVerticalScrollIndicator={false}>
           {optBook&&<View style={layout.modalCard}>
             <View style={ts.between}>
               <Text accessibilityRole="header" style={ts.title}>Kitap seçenekleri</Text>
@@ -1854,7 +2535,7 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
 
             <View style={{gap:8,paddingTop:4,borderTopWidth:1,borderColor:tc.line}}>
               <View style={ts.row}><Palette size={16} color={tc.plum}/><Text style={ts.field}>Kapağı düzenle</Text></View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
+              <ScrollView horizontal style={{flexGrow:0}} showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
                 {COVER_THEMES.map(ct=>{
                   const active=(optBook.cover_style||'pdf')===ct.id;
                   return <Pressable key={ct.id} accessibilityRole="button" accessibilityState={{selected:active}}
@@ -1938,7 +2619,7 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
     <Modal visible={!!shareBook} transparent animationType="fade" onRequestClose={()=>{if(!shareBusy)setShareBook(null);}}>
       <View style={layout.modalBackdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={()=>{if(!shareBusy)setShareBook(null);}} accessibilityElementsHidden/>
-        <ScrollView contentContainerStyle={layout.modalScroll} showsVerticalScrollIndicator={false}>
+        <ScrollView style={{width:'100%'}} contentContainerStyle={layout.modalScroll} showsVerticalScrollIndicator={false}>
           {shareBook&&<View style={layout.modalCard}>
             <View style={ts.between}>
               <Text accessibilityRole="header" style={ts.title}>Kitabı paylaş</Text>
@@ -1966,6 +2647,7 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
               </View>
             </View>
 
+            {shareProgress&&<TransferProgress upload {...shareProgress}/>}
             {!!shareLink&&<View style={layout.qrCard}>
               <View style={layout.qrBox}><QRCode value={shareLink} size={156} quietZone={10}/></View>
               <Text style={[ts.meta,layout.center]}>Aynı Wi-Fi ağındaki arkadaşın Expo Go ile QR’ı okutup açabilir.</Text>
@@ -1985,6 +2667,8 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
       </View>
     </Modal>
     {categoriesOpen&&!form&&<FloatingPanel title="Kategorileri yönet" onClose={closeCategories}>
+      {tourPanel==='categories'&&<DuriTourDetail step={tourStop} onNext={closeCategories}
+        message={categoryKind==='tag'?'Şu an Alt kategoriler sekmesindesin. Buraya eklediğin TYT gibi bir seçenek, kitap veya hedef eklerken farklı derslerde karşına çıkar.':undefined}/>}
       <View style={ts.row}>
         <Button title="Dersler" selected={categoryKind==='subject'} onPress={()=>setCategoryKind('subject')}/>
         <Button title="Alt kategoriler" selected={categoryKind==='tag'} onPress={()=>setCategoryKind('tag')}/>
@@ -1992,10 +2676,107 @@ function Home({theme,onChangeTheme,onPreviewSplash}){
       <CategoryEditor key={categoryKind} kind={categoryKind} names={categoryKind==='subject'?subjects.filter(name=>name!=='+'):tags}
         onAdd={name=>addCategory(categoryKind,name)} onDelete={name=>{Keyboard.dismiss();confirmCategoryDeletion(categoryKind,name);}}/>
     </FloatingPanel>}
-    {form&&<FloatingPanel key={form} title={form==='settings'?'Koçluk ayarları ve tema':form==='feedback'?'Geri bildirim':formTitle}
-      onClose={form==='feedback'?()=>{Keyboard.dismiss();setForm('settings');}:closeForm}
-      footer={form==='settings'||form==='feedback'?null:editorActions}>
-      {form==='settings'?settingsBody:form==='feedback'?feedbackBody:editorBody}
+    {showTour&&<DuriTourOverlay key={tourStop.id} step={tourStop} index={tour.index} targetRef={tourTargets[tourStop.id]}
+      onTarget={openTourTarget} onNext={advanceTour} onBack={()=>setTour({...tour,index:tour.index-1})}
+      onClose={()=>finishTour(tour.fromSettings)}/>}
+    {form==='stuck'&&<FloatingPanel key="stuck" title="Takıldığım Sorular" onClose={closeForm} footer={null}>
+      {questionList.length===0?<View style={{alignItems:'center',gap:10,paddingVertical:18}}>
+        <View style={{width:56,height:56,borderRadius:20,backgroundColor:tc.lavender,alignItems:'center',justifyContent:'center'}}>
+          <HelpCircle size={26} color={tc.plum}/>
+        </View>
+        <Text style={[ts.field,{textAlign:'center'}]}>Bekleyen soru yok</Text>
+        <Text style={[ts.meta,{textAlign:'center'}]}>PDF’de Takıldım düğmesine basıp soruya dokunursan burada görünür.</Text>
+      </View>:
+        <ScrollView style={{flexGrow:0,flexShrink:1}} contentContainerStyle={{gap:10}}>
+          {questionList.map((q,i)=><Pressable key={q.id} accessibilityRole="button" accessibilityLabel={`${q.name}, sayfa ${q.page}`}
+            onPress={()=>openQuestionAt(questionList,i)}
+            style={({pressed})=>[{flexDirection:'row',alignItems:'center',gap:12,padding:12,borderRadius:20,backgroundColor:tc.paper,
+              borderWidth:1.5,borderColor:tc.line,borderBottomWidth:5,borderBottomColor:tc.edge},pressed&&ts.pressed]}>
+            <View style={{width:44,height:44,borderRadius:15,backgroundColor:tc.plumBright,alignItems:'center',justifyContent:'center'}}>
+              <Text style={{color:'#FFFFFF',fontSize:16,fontWeight:'900'}}>{i+1}</Text>
+            </View>
+            <View style={{flex:1,minWidth:0,gap:3}}>
+              <Text numberOfLines={1} style={ts.field}>{q.name}</Text>
+              <View style={{flexDirection:'row',alignItems:'center',gap:6,flexWrap:'wrap'}}>
+                <View style={{paddingHorizontal:8,paddingVertical:2,borderRadius:10,backgroundColor:tc.lavender}}>
+                  <Text style={{color:tc.plum,fontSize:12,fontWeight:'800'}}>{`Sayfa ${q.page}`}</Text>
+                </View>
+                {q.subject&&q.subject!=='+'&&<Text numberOfLines={1} style={ts.meta}>{q.subject}</Text>}
+              </View>
+            </View>
+            <ChevronRight size={18} color={tc.muted}/>
+          </Pressable>)}
+        </ScrollView>}
+    </FloatingPanel>}
+    {form==='exams'&&<FloatingPanel key="exams" title="Deneme sonuçları" onClose={closeForm} footer={null}>
+      <ExamPanel resultsOnly plus={plus.active} onNeedPlus={()=>{closeForm();openPlusForm(plusDestination);}}/>
+    </FloatingPanel>}
+    {form==='room'&&<FloatingPanel key="room" title="Duri'nin odası" onClose={closeForm} footer={null}>
+      <DuriRoomPanel plus={plus.active} onNeedPlus={()=>{closeForm();openPlusForm(plusDestination);}}/>
+    </FloatingPanel>}
+    {form==='recap'&&<FloatingPanel key="recap" title="Çalışma özetim" onClose={closeForm} footer={null}>
+      <RecapPanel plus={plus.active} onNeedPlus={()=>{closeForm();openPlusForm(plusDestination);}}/>
+    </FloatingPanel>}
+    {form==='reviews'&&<FloatingPanel key="reviews" title="Tekrarlarım" onClose={closeForm} footer={null}>
+      {memory.reviews.length===0?<View style={{alignItems:'center',gap:10,paddingVertical:18}}>
+        <View style={{width:56,height:56,borderRadius:20,backgroundColor:tc.lavender,alignItems:'center',justifyContent:'center'}}><Repeat size={26} color={tc.plum}/></View>
+        <Text style={[ts.field,{textAlign:'center'}]}>Planlı tekrar yok</Text>
+        <Text style={[ts.meta,{textAlign:'center'}]}>PDF’de bir konuyu bitirince Araçlar’dan Tekrar planla’ya bas. {DURI_NAME} 1, 3, 7 ve 14 gün sonra hatırlatır.</Text>
+      </View>:<ScrollView style={{flexGrow:0,flexShrink:1}} contentContainerStyle={{gap:10}}>
+        {memory.reviews.map(item=>{
+          const due=item.due<=Date.now();
+          return <View key={item.id} style={{padding:12,borderRadius:20,backgroundColor:tc.paper,borderWidth:1.5,borderColor:due?tc.plumBright:tc.line,borderBottomWidth:5,borderBottomColor:due?tc.plumEdge:tc.edge,gap:8}}>
+            <View style={{flexDirection:'row',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+              <View style={{paddingHorizontal:9,paddingVertical:3,borderRadius:10,backgroundColor:due?tc.plumBright:tc.lavender}}>
+                <Text style={{color:due?'#FFFFFF':tc.plum,fontSize:12,fontWeight:'900'}}>{reviewDueText(item.due)}</Text>
+              </View>
+              <Text style={ts.meta}>{`Tekrar ${item.step+1} / ${REVIEW_STEPS_DAYS.length}`}</Text>
+            </View>
+            <Text numberOfLines={2} style={ts.field}>{item.title||item.name}</Text>
+            <Text numberOfLines={1} style={ts.meta}>{`${item.name} · Sayfa ${item.page}`}</Text>
+            <View style={ts.row}>
+              <Button title="Aç" icon={ArrowRight} onPress={()=>openReviewAt(item)}/>
+              <Button title="Tekrar ettim" icon={Check} primary={due} onPress={()=>doneReview(item)}/>
+              <Button title="Sil" quiet icon={Trash2} onPress={()=>dropReview(item)}/>
+            </View>
+          </View>;
+        })}
+      </ScrollView>}
+    </FloatingPanel>}
+    {bookReceiver}
+    {form==='plus-intro'&&<FloatingPanel title="Plus’ı keşfet" onClose={closeForm}
+      footer={<View style={{gap:4}}>
+        <Button primary style={{alignSelf:'stretch'}} title="Plus seçeneklerini gör" icon={Sparkles} onPress={()=>openPlusForm('plus',null)}/>
+        <Button quiet style={{alignSelf:'stretch'}} title="Ücretsiz devam et" onPress={closeForm}/>
+      </View>}>
+      <PlusThemeSample/>
+      {[
+        [HelpCircle,'Takıldığım Sorular','Farklı PDF’lerde işaretlediğin soruları tek listeden tekrar çöz.'],
+        [PenLine,'Karalama alanı','İşlemlerini sayfanın yanında yap. Her sayfanın karalaması ayrı saklanır.'],
+        [Repeat,'Temiz tekrar','Önceki çözümünü gizle, yeniden dene ve iki çözümü karşılaştır.'],
+      ].map(([Icon,title,description])=><View key={title} style={{flexDirection:'row',gap:12,alignItems:'center'}}>
+        <View style={[layout.tileIcon,layout.wizardIcon,{backgroundColor:tc.lavender}]}><Icon size={20} color={tc.plum}/></View>
+        <View style={{flex:1,gap:2}}><Text style={ts.field}>{title}</Text><Text style={ts.meta}>{description}</Text></View>
+      </View>)}
+    </FloatingPanel>}
+    {form&&form!=='plus-intro'&&form!=='stuck'&&form!=='reviews'&&form!=='exams'&&form!=='recap'&&form!=='room'&&<FloatingPanel key={form} title={form==='settings'?'Koçluk ayarları ve tema':form==='feedback'?'Geri bildirim':
+      form==='plus'?'DersPDF Plus':form==='plus-theme'?'Temalarım':formTitle} revealBackground={form==='plus-theme'} bottom={form==='plus-theme'&&!wide}
+      onClose={plusForm?closePlusForm:form==='feedback'?()=>{Keyboard.dismiss();setForm('settings');}:closeForm}
+      footer={form==='settings'||form==='feedback'||plusForm?null:editorActions}>
+      {tourPanel===form&&<DuriTourDetail step={tourStop} isLast={tour.index===DURI_TOUR.length-1} onNext={closeForm}
+        message={form==='goal'&&goalDetailOpen?'Haftanın bir gününe dokunup sadece o günün süresini değiştirebilirsin. Dinlenme günü seçildiğinde o günün hedefi sıfırlanır.':undefined}/>}
+      {form==='settings'?settingsBody:form==='feedback'?feedbackBody:
+        form==='plus-theme'&&plus.active?<PlusThemeEditor key={theme} mode={theme}
+          profiles={themeLibrary.profiles} activeId={themeLibrary.activeId}
+          onSelect={themeActions.select} onDelete={themeActions.remove}
+          onPreview={themeActions.preview} onSave={themeActions.create}/>:plusForm?<PlusPanel plus={plus} inviteCode={pendingInvite?.code} onInviteAccepted={onInviteAccepted}
+          onEditTheme={()=>setForm('plus-theme')}/>:editorBody}
+    </FloatingPanel>}
+    {goalTagEditorOpen&&form==='goal'&&<FloatingPanel title="Alt kategori seç ve yönet" onClose={()=>{Keyboard.dismiss();setGoalTagEditorOpen(false);}}>
+      <CategoryEditor kind="tag" names={tags} selected={tag}
+        onPick={value=>{Keyboard.dismiss();if(tag!==value)loadGoal(subject,value);setCustomTag(false);setGoalTagEditorOpen(false);}}
+        onAdd={name=>addCustomGoalTag(name)}
+        onDelete={name=>{Keyboard.dismiss();confirmCategoryDeletion('tag',name,()=>{if(tag===name)loadGoal(subject,'');});}}/>
     </FloatingPanel>}
   </SafeAreaView>;
 }
@@ -2004,6 +2785,17 @@ const MemoHome=React.memo(Home);
 
 export default function App(){
   const [theme,setTheme]=useState(()=>dashboard().settings?.theme==='dark'?'dark':'light');
+  const [themeLibrary,setThemeLibrary]=useState(()=>readThemeLibrary(dashboard().settings));
+  const themeLibraryRef=useRef(themeLibrary);
+  const [themeDraft,setThemeDraft]=useState(null);
+  const [pendingInvite,setPendingInvite]=useState(null);
+  const plus=usePlus();
+  useEffect(()=>{setOutfitPlus(plus.active);},[plus.active]);
+  const selectedTheme=themeLibrary.profiles.find(profile=>profile.id===themeLibrary.activeId);
+  const themeColors=themeDraft??selectedTheme?.colors;
+  const colors=useMemo(()=>plus.active?applyPlusColors(themes[theme],themeColors):themes[theme],[plus.active,themeColors,theme]);
+  // Okuyucu açık temada çalışır; Plus renkleri yalnızca okuyucudaki vurgu ve düğmelere uygulanır.
+  const readerColors=useMemo(()=>plus.active?applyPlusColors(themes.light,themeColors):undefined,[plus.active,themeColors]);
   const [showSplash,setShowSplash]=useState(true);
   const previewSplash=useCallback(()=>setShowSplash(true),[]);
   const [snapshot,setSnapshot]=useState(null);
@@ -2011,11 +2803,65 @@ export default function App(){
   const screen=useRef(null);
   const transition=useRef(null);
 
-  const changeTheme=useCallback(async nextMode=>{
+  useEffect(()=>{
+    let active=true;
+    const receiveInvite=url=>{
+      if(!active||!url)return;
+      const invite=Linking.parse(url).queryParams?.invite;
+      if(typeof invite==='string'&&/^[0-9A-F]{10}$/i.test(invite))setPendingInvite({code:invite.toUpperCase()});
+    };
+    Linking.getInitialURL().then(receiveInvite).catch(()=>{});
+    const subscription=Linking.addEventListener('url',event=>receiveInvite(event.url));
+    return ()=>{active=false;subscription.remove();};
+  },[]);
+
+  function updateThemeLibrary(next){
+    saveSettings({plusThemeLibrary:next});
+    themeLibraryRef.current=next;
+    setThemeLibrary(next);
+  }
+
+  const themeActions={
+    preview:setThemeDraft,
+    select:id=>{
+      if(plus.active&&id!==themeLibrary.activeId)updateThemeLibrary({...themeLibrary,activeId:id});
+    },
+    create:(name,colors)=>{
+      if(!plus.active)return;
+      const id=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,9);
+      updateThemeLibrary({profiles:[...themeLibrary.profiles,{id,name,colors}],activeId:id});
+      haptic.success();
+    },
+    remove:id=>{
+      if(!plus.active)return;
+      const activeId=themeLibrary.activeId===id?null:themeLibrary.activeId;
+      updateThemeLibrary({profiles:themeLibrary.profiles.filter(profile=>profile.id!==id),activeId});
+    },
+  };
+
+  const changeTheme=useCallback(async (nextMode,activeId)=>{
     const next=nextMode==='dark'?'dark':'light';
-    if(next===theme||transition.current)return;
-    saveSettings({theme:next});
-    const current={next};
+    const currentLibrary=themeLibraryRef.current;
+    if(transition.current||next===theme&&(activeId===undefined||activeId===currentLibrary.activeId))return;
+    let applied=false;
+    function apply(){
+      if(applied)return;
+      applied=true;
+      const latest=themeLibraryRef.current;
+      const selected=activeId===undefined?latest.activeId:activeId;
+      const id=latest.profiles.some(profile=>profile.id===selected)?selected:null;
+      const library=id===latest.activeId?latest:{...latest,activeId:id};
+      themeLibraryRef.current=library;
+      // Tüm uygulamanın yeniden çizimi "transition" olarak işaretlenir: düğme ve dokunuş geri bildirimi takılmaz.
+      startTransition(()=>{
+        setThemeLibrary(library);
+        setTheme(next);
+      });
+      // Ayar yazımı (senkron SQLite) tema değişiminin tam karesine denk gelmesin; yeni tema çizildikten sonra yazılır.
+      setTimeout(()=>saveSettings({theme:next,plusThemeLibrary:library}),350);
+    }
+    if(next===theme){apply();return;}
+    const current={next,apply};
     transition.current=current;
     try{
       if(await AccessibilityInfo.isReduceMotionEnabled().catch(()=>false)){
@@ -2023,7 +2869,9 @@ export default function App(){
         return;
       }
       if(transition.current!==current)return;
-      const uri=await captureRef(screen,{format:'jpg',quality:.92,result:'tmpfile'});
+      // Geçiş görüntüsü yalnızca ~320 ms görünür: yarım boyutta, hafif JPEG yakalamak donmayı kısaltır.
+      const captureW=Math.round(Dimensions.get('window').width*0.5);
+      const uri=await captureRef(screen,{format:'jpg',quality:.7,width:captureW,result:'tmpfile'});
       if(transition.current!==current){releaseCapture(uri);return;}
       current.uri=uri;
       opacity.setValue(1);
@@ -2037,7 +2885,7 @@ export default function App(){
     if(!current||transition.current!==current)return;
     transition.current=null;
     clearTimeout(current.loadTimeout);
-    setTheme(current.next);
+    current.apply();
     setSnapshot(null);
     if(current.uri)releaseCapture(current.uri);
   }
@@ -2069,11 +2917,15 @@ export default function App(){
     if(current?.uri)releaseCapture(current.uri);
   },[opacity]);
 
-  return <ThemeProvider mode={theme}>
+  return <ThemeProvider mode={theme} colors={colors}>
     <StatusBar barStyle={theme==='dark'?'light-content':'dark-content'}/>
-    <View style={{flex:1,backgroundColor:themes[theme].canvas}}>
-      <View ref={screen} collapsable={false} style={{flex:1,backgroundColor:themes[theme].canvas}}>
-        <SafeAreaProvider><MemoHome theme={theme} onChangeTheme={changeTheme} onPreviewSplash={previewSplash}/></SafeAreaProvider>
+    <View style={{flex:1,backgroundColor:colors.canvas}}>
+      <View ref={screen} collapsable={false} style={{flex:1,backgroundColor:colors.canvas}}>
+        <SafeAreaProvider>
+          <MemoHome theme={theme} readerColors={readerColors} onChangeTheme={changeTheme} onPreviewSplash={previewSplash} setupCovered={showSplash}
+            plus={plus} themeLibrary={themeLibrary} themeActions={themeActions} pendingInvite={pendingInvite}
+            onInviteAccepted={()=>setPendingInvite(null)}/>
+        </SafeAreaProvider>
       </View>
       {snapshot&&<Animated.View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
         style={[StyleSheet.absoluteFill,{opacity}]}>
@@ -2082,7 +2934,7 @@ export default function App(){
             const current=transition.current;
             if(current?.uri!==snapshot)return;
             clearTimeout(current.loadTimeout);
-            setTheme(current.next);
+            current.apply();
           }}
           onError={()=>finishTransition(transition.current)}/>
       </Animated.View>}

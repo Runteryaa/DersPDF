@@ -1,3 +1,6 @@
+import { PDFHexString } from 'pdf-lib';
+import wrapAnnotationText from './annotation-text.cjs';
+
 export const PEN_COLORS = [
   { hex: '#1f1b24', label: 'Kömür' },
   { hex: '#ac315d', label: 'Mürdüm' },
@@ -82,7 +85,9 @@ export function normalizeAnnotations(raw) {
     for (const [k, list] of Object.entries(raw.pages)) {
       if (Array.isArray(list)) pages[String(k)] = list;
     }
-    return { v: 2, pages };
+    const out = { v: 2, pages };
+    if (raw.archive && typeof raw.archive === 'object') out.archive = raw.archive;
+    return out;
   }
   // Migrate legacy stroke dictionary { "1": [ [[x,y],...], { p, c, w, h } ] }
   const pages = {};
@@ -223,18 +228,33 @@ export async function exportAnnotatedPdf(doc, storeData, rotations, { StandardFo
         const font = await getFont(item.fontFamily, item.bold, item.italic);
         const fs = item.fontSize || 14;
         const col = toRgb(item.color || '#1f1b24');
-        const lines = asciiSafe(item.text || '').split('\n');
+        const width = Math.max(10, item.w - 12);
+        const measure = line => font.widthOfTextAtSize(line, fs);
+        const lines = wrapAnnotationText(asciiSafe(item.text || ''), measure, width);
         let cy = item.y + item.h - fs - 4;
         for (const line of lines) {
           if (cy < item.y) break;
-          try {
-            p.drawText(line, { x: item.x + 6, y: cy, size: fs, font, color: col, opacity });
-          } catch {}
-          cy -= fs * 1.25;
+          if (line) {
+            const lineWidth = measure(line);
+            const offset = item.align === 'center' ? (width - lineWidth) / 2 : item.align === 'right' ? width - lineWidth : 0;
+            const x = item.x + 6 + offset;
+            p.drawText(line, { x, y: cy, size: fs, font, color: col, opacity });
+            if (item.underline) p.drawLine({ start: { x, y: cy - 2 }, end: { x: x + lineWidth, y: cy - 2 }, thickness: 1, color: col, opacity });
+          }
+          cy -= fs * 1.28;
         }
       } else if (item.type === 'note') {
         const col = toRgb(item.color || '#fef08a');
         p.drawRectangle({ x: item.x - 10, y: item.y - 10, width: 20, height: 20, color: col, borderColor: rgb(0.42, 0.13, 0.66), borderWidth: 1.5, opacity });
+        if (item.text?.trim()) {
+          const annotation = doc.context.obj({
+            Type: 'Annot', Subtype: 'Text', Name: 'Comment',
+            Rect: [item.x - 10, item.y - 10, item.x + 10, item.y + 10],
+            Contents: PDFHexString.fromText(item.text),
+            C: hexToRgbTuple(item.color || '#fef08a') || [1, 0.94, 0.54],
+          });
+          p.node.addAnnot(doc.context.register(annotation));
+        }
       } else if (item.type === 'signature' && item.strokes) {
         const col = toRgb(item.color || '#1f1b24');
         for (const st of item.strokes) {

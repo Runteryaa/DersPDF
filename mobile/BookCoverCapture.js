@@ -91,19 +91,22 @@ export function BookCoverCapture({job,onCaptured,onFailed}){
       }
     },14000);
 
-    (async()=>{
-      const [html,data]=await Promise.all([getCoverRendererHtml(),fileFor(job.bookId).base64()]);
-      if(!alive)return;
-      payloadRef.current={data,page:Math.max(1,Number(job.page)||1)};
-      setSource({html});
-    })().catch(e=>{
-      if(alive&&!settledRef.current){
-        settledRef.current=true;
-        onFailed?.(job.bookId,e?.message||'load_error');
+    // A quick return to the library should not start another PDF read during a book switch.
+    const start=setTimeout(async()=>{
+      try{
+        const [html,data]=await Promise.all([getCoverRendererHtml(),fileFor(job.bookId).base64()]);
+        if(!alive)return;
+        payloadRef.current={data,page:Math.max(1,Number(job.page)||1)};
+        setSource({html});
+      }catch(e){
+        if(alive&&!settledRef.current){
+          settledRef.current=true;
+          onFailed?.(job.bookId,e?.message||'load_error');
+        }
       }
-    });
+    },job.manual?0:700);
 
-    return ()=>{alive=false;clearTimeout(timer);};
+    return ()=>{alive=false;clearTimeout(start);clearTimeout(timer);payloadRef.current=null;};
   },[job?.key]);
 
   function onMessage(event){
