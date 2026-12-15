@@ -127,7 +127,7 @@ export function BookCoverCapture({job,onCaptured,onFailed}){
         if(comma>0){
           const bytes=base64ToBytes(m.uri.slice(comma+1));
           const file=new File(Paths.document,`cover-hd-${job.bookId}-p${targetPage}-${Date.now()}.jpg`);
-          file.write(bytes);
+          file.writeSync(bytes);
           savedUri=file.uri;
         }
       }catch{}

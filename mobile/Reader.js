@@ -13,8 +13,8 @@ import QRCode from 'react-native-qrcode-svg';
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import {
   addQuestion, bookmarksFor, cancelSession, checkpoint, checkpointAt, creditSession, extendSession, fileFor, openQuestions, toggleBookmark,
-  markBookUsed, readerState, restoreBookFile, saveInkRaw, savePage, saveRotations, saveSettings, solveQuestion, startSession,
-  QUESTION_REASONS, logDuriEvent, addReviewTopic, activeReviewCount, listReviews, runningExamForBook
+  assertShareable, markBookUsed, readerState, restoreBookFile, saveInkRaw, savePage, saveRotations, saveSettings, solveQuestion, startSession,
+  logDuriEvent, addReviewTopic, activeReviewCount, listReviews, runningExamForBook
 } from './store';
 import { scheduleReview } from './notify';
 import { Button, Cover, LiquidGlass, SurfaceWash, c, haptic, s, useTheme } from './ui';
@@ -50,7 +50,7 @@ function formatClock(sec){
 
 function chooseDuriLine(kind){
   // Okuyucuda daha da nadir: boşta kalma sorusunda ve mola dönüşlerinde gizli sürpriz çıkabilir.
-  const egg=['idleCheck','pausedReturn','stillHere','timerReturn','welcomeBack'].includes(kind)?rollEasterEgg(0.03):null;
+  const egg=['idleCheck','pausedReturn','stillHere','timerReturn','welcomeBack'].includes(kind)?rollEasterEgg(0.01):null;
   return egg||duriLine(kind,nextDuriVariant(kind));
 }
 
@@ -188,7 +188,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   const {c:rc}=useTheme();
   const inkPageStr=useRef({}),pageSaveTimer=useRef(null),pageRef=useRef(0);
   const web=useRef(null), initial=useRef(null), annotationsRef=useRef({v:2,pages:{}}), rotationsRef=useRef({}), timer=useRef(null);
-  const pdfSession=useRef(null),recoveries=useRef(0);
+  const pdfSession=useRef(null),recoveries=useRef(0),recoveryResetTimer=useRef(null);
   const thumbBuffer=useRef({}),thumbFlush=useRef(null);
   const pillTimer=useRef(null), autoTimer=useRef(null), savedTimer=useRef(null), modeToastTimer=useRef(null), requestedThumbs=useRef(new Set());
   const prevDrawToolRef=useRef('pen');
@@ -244,7 +244,6 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   const [modeToast,setModeToast]=useState(null);
   const [questionToast,setQuestionToast]=useState(false);
   const [pendingSolve,setPendingSolve]=useState(null);
-  const [solveReason,setSolveReason]=useState('');
   const [attemptInfo,setAttemptInfo]=useState(null);
   const [cropInfo,setCropInfo]=useState(null);
   const [cropBusy,setCropBusy]=useState(false);
@@ -275,6 +274,20 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     setExamMounted(true);setExamOpen(true);
   }
   function closeExam(){setExamOpen(false);setRunningExam(runningExamForBook(book.id));}
+  // Cevap anahtarı sayfasını okuyucuda seçtirir: deneme paneli gizlenir, üstte net bir seçim çubuğu çıkar.
+  const [keyPick,setKeyPick]=useState(null);
+  const isNotebook=book.kind==='notebook';
+  function startKeyPagePick(done){
+    setKeyPick({done});
+    setExamOpen(false);
+    setTools(true);setOpenDropdown(null);
+  }
+  function finishKeyPagePick(choose){
+    const pick=keyPick;
+    setKeyPick(null);
+    setExamOpen(true);
+    if(choose&&pick&&page>0)pick.done(page);
+  }
   const [infoToast,setInfoToast]=useState('');
   const infoToastTimer=useRef(null);
   function showInfo(text){
@@ -558,6 +571,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   }
 
   function recoverWeb(){
+    clearTimeout(recoveryResetTimer.current);
     pdfSession.current=null;
     persistAll(false);
     bumpLite();
@@ -743,13 +757,13 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   }
   function solveCurrentQuestion(){
     // Pin ile aynı akış: isteğe bağlı neden seçimi ve Vazgeç ile onay; yanlışlıkla tek dokunuşla çözülmez.
-    if(focusedQuestion){setSolveReason('');setPendingSolve({id:focusedQuestion.id,page:focusedQuestion.page});}
+    if(focusedQuestion){setPendingSolve({id:focusedQuestion.id,page:focusedQuestion.page});}
   }
   function confirmSolvePending(){
     if(!pendingSolve)return;
-    const id=pendingSolve.id,reason=solveReason;
-    setPendingSolve(null);setSolveReason('');
-    markSolved(id,reason);
+    const id=pendingSolve.id;
+    setPendingSolve(null);
+    markSolved(id);
   }
   // Takıldım düğmesi: bir dokunuşta bir soru işaretlemeye hazırlanır, tekrar basınca iptal olur.
   function armQuestionTool(){
@@ -819,7 +833,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     try{
       const bytes=Uint8Array.from(atob(b64),ch=>ch.charCodeAt(0));
       const file=new File(Paths.cache,book.id+(cropWithInk.current?'-soru-cizimli':'-soru')+'.png');
-      file.write(bytes);
+      file.writeSync(bytes);
       await Sharing.shareAsync(file.uri,{mimeType:'image/png',UTI:'public.png'});
     }catch(e){Alert.alert('Soru paylaşılamadı',e.message);}
     finally{
@@ -1041,7 +1055,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     if(m.type==='cropSelected'){setCropInfo({page:m.page});}
     if(m.type==='cropCleared'){setCropInfo(null);}
     if(m.type==='cropData'){finishCropShare(m.b64);}
-    if(m.type==='questionTap'){wakeQuestionFab();setSolveReason('');setPendingSolve({id:m.id,page:m.page});}
+    if(m.type==='questionTap'){wakeQuestionFab();setPendingSolve({id:m.id,page:m.page});}
     if(m.type==='scroll')wakeQuestionFab();
     if(m.type==='stuck'){
       addQuestion(book.id,m.page,m.nx,m.ny);
@@ -1078,6 +1092,9 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     if(m.type==='documentRendered'||m.type==='docInfo'){
       const session=pdfSession.current;
       if(session&&!session.marked){markBookUsed(book.id);session.marked=true;}
+      // Okuyucu 30 sn sorunsuz kalırsa çökme sayacı sıfırlanır; hemen çöküp yeniden başlayan bir döngü ise yine 2'de durur.
+      clearTimeout(recoveryResetTimer.current);
+      recoveryResetTimer.current=setTimeout(()=>{recoveries.current=0;},30000);
       if(m.type==='docInfo')setDocInfo(m);
     }
     if(m.type==='searchResults')setSearchResults(m.results||[]);
@@ -1105,19 +1122,34 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   async function share(qr){
     setBusy(true);
     if(qr){setLink('');setShareProgress({});}
+    let annotatedCopy=null;
     try{
       let file=fileFor(book.id);
       const hasAnns=countAnnotations(annotationsRef.current)>0||Object.values(rotationsRef.current||{}).some(Boolean);
       if(marked&&hasAnns){
+        // Hazırlık: yüklemeden önce yüzde göster. Sayfa işleme %10–%80, kaydetme %90.
+        const prepLabel='Çizimler hazırlanıyor';
+        setShareProgress({received:0,total:100,label:prepLabel});
         const doc=await PDFDocument.load(await file.bytes());
-        await exportAnnotatedPdf(doc,annotationsRef.current,rotationsRef.current,{StandardFonts,degrees,rgb});
-        file=new File(Paths.cache,book.id+'-cizimli.pdf');
-        file.write(await doc.save());
+        setShareProgress({received:10,total:100,label:prepLabel});
+        await exportAnnotatedPdf(doc,annotationsRef.current,rotationsRef.current,{StandardFonts,degrees,rgb,
+          onProgress:(done,all)=>setShareProgress({received:Math.round(10+70*done/Math.max(1,all)),total:100,label:prepLabel})});
+        setShareProgress({received:90,total:100,label:'Dosya kaydediliyor'});
+        const bytes=await doc.save();
+        // Çizimli kopya kalıcı belgeler klasörüne yazılır (önbellek yerine); paylaşım bitince silinir.
+        annotatedCopy=new File(Paths.document,book.id+'-cizimli.pdf');
+        annotatedCopy.writeSync(bytes);
+        file=annotatedCopy;
+        setShareProgress(qr?{}:null);
       }
+      assertShareable(file);
       if(qr){
         setLink(await localShareLink(file,({bytesSent,totalBytes})=>setShareProgress({received:bytesSent,total:totalBytes})));
       }else await Sharing.shareAsync(file.uri,{mimeType:'application/pdf',UTI:'com.adobe.pdf'});
-    }catch(e){Alert.alert('Paylaşım tamamlanamadı',e.message);}finally{setBusy(false);setShareProgress(null);}
+    }catch(e){Alert.alert('Paylaşım tamamlanamadı',e.message);}finally{
+      try{if(annotatedCopy?.exists)annotatedCopy.delete();}catch{}
+      setBusy(false);setShareProgress(null);
+    }
   }
 
   const pageNumbers=useMemo(()=>Array.from({length:total},(_,i)=>i+1),[total]);
@@ -1308,7 +1340,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
             if(!next)selectTool('select');
             else if(activeTool==='select'||activeTool==='text-select'||activeTool==='pan')selectTool(prevDrawToolRef.current||'pen');
           },{disabled:!page})}
-          {toolBtn(Bookmark,bookmarks.includes(page)?'Yer imini kaldır':'Sayfayı yer imine ekle',bookmarks.includes(page),toggleMark,{disabled:!page,target:'save'})}
+          {!isNotebook&&toolBtn(Trophy,'Deneme',false,()=>{setOpenDropdown(null);openExam();},{disabled:!page})}
           {toolBtn(Share2,'Paylaş',false,()=>{persistAll(false);setSharing(true);},{disabled:!page})}
         </LiquidGlass>
       </View>
@@ -1369,13 +1401,16 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
             [Crop,'Kırp','Bir bölgeyi seç, çizimli veya temiz paylaş',activeTool==='crop',()=>selectTool('crop')],
           ]],
           ['Çalış',[
-            [Trophy,'Denemeye bağla','Bu PDF için optik form, süre ve net hesabı',false,()=>{setOpenDropdown(null);openExam();}],
+            ...(isNotebook?[]:[[Trophy,'Denemeye bağla','Bu PDF için optik form, süre ve net hesabı',false,()=>{setOpenDropdown(null);openExam();}]]),
+            [Bookmark,bookmarks.includes(page)?'Yer imini kaldır':'Sayfayı yer imine ekle','Bu sayfayı yer imlerine ekle ya da çıkar',bookmarks.includes(page),toggleMark],
             [Repeat,'Tekrar planla','Bu sayfayı kaç gün sonra hatırlatayım?',openDropdown==='review',()=>setOpenDropdown('review')],
             [Bookmark,'Yer imlerim',bookmarks.length?`${bookmarks.length} yer imi`:'Henüz yer imi yok',openDropdown==='bookmarks',()=>setOpenDropdown('bookmarks')],
             ...(plusActive?[
               [NotebookPen,'Karalama','Kenarda karala, sayfaya göre kaydolur. PDF’e işlemez',scratchOpen,()=>{setOpenDropdown(null);toggleScratch();}],
-              [RotateCcw,'Temiz tekrar','Eski çözümü saklayıp sayfayı baştan çöz',false,startRetry],
-              [History,'Eski denemeler','Eski çözümü soluk göster, karşılaştır',false,openAttempts],
+              ...(isNotebook?[]:[
+                [RotateCcw,'Temiz tekrar','Eski çözümü saklayıp sayfayı baştan çöz',false,startRetry],
+                [History,'Eski denemeler','Eski çözümü soluk göster, karşılaştır',false,openAttempts],
+              ]),
             ]:[]),
           ]],
           ['Ayarlar',[
@@ -1643,7 +1678,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     </View>}
 
     <View pointerEvents={sharing?'none':'box-none'} style={[r.bannerHost,{bottom:insets.bottom+60,left:insets.left+12,right:insets.right+12}]}>
-      <DuriSpeech line={sharing||alarmReached?null:duriLineText} onDismiss={duriEvent==='pencil'?()=>answerPencil(false):duriEvent&&duriEvent!=='check'?dismissDuri:undefined}
+      <DuriSpeech line={sharing||alarmReached||keyPick?null:duriLineText} onDismiss={duriEvent==='pencil'?()=>answerPencil(false):duriEvent&&duriEvent!=='check'?dismissDuri:undefined}
         mood={duriEvent==='check'||duriEvent==='pencil'?'curious':duriEvent==='paused'&&!duriPause?.returned?'calm':'cheer'}
         subtitle={duriEvent==='pencil'?'Kalem araç çubuğunu tek dokunuşla açabilirsin.':duriEvent==='check'?`${idlePrompt} sn içinde sayaç duraklar.`:
           duriEvent==='paused'?`Sayaç durakladı (${clock}).`:duriEvent==='auto'?'İlk dakikanı da saydım.':null}>
@@ -1731,19 +1766,25 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
           <HelpCircle size={16} color={c.apricot}/>
           <Text numberOfLines={2} style={[r.bannerTitle,{flex:1}]}>Bu soru çözüldü mü?</Text>
         </View>
-        <View style={r.reasonRow}>
-          <Text style={r.bannerSub}>Neden takılmıştın? (isteğe bağlı)</Text>
-          <View style={r.reasonChips}>
-            {QUESTION_REASONS.map(q=><Pressable key={q.id} accessibilityRole="button" accessibilityState={{selected:solveReason===q.id}}
-              onPress={()=>setSolveReason(v=>v===q.id?'':q.id)} style={[r.reasonChip,solveReason===q.id&&{backgroundColor:rc.plumBright,borderColor:rc.plumEdge}]}>
-              <Text style={[r.reasonChipText,solveReason===q.id&&{color:'#FFFFFF'}]}>{q.label}</Text>
-            </Pressable>)}
-          </View>
-        </View>
-        <Pressable accessibilityRole="button" onPress={()=>{setPendingSolve(null);setSolveReason('');}} style={r.bannerGhost}><Text style={r.bannerGhostText}>Vazgeç</Text></Pressable>
+        <Pressable accessibilityRole="button" onPress={()=>setPendingSolve(null)} style={r.bannerGhost}><Text style={r.bannerGhostText}>Vazgeç</Text></Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Soruyu çözdüm olarak işaretle" onPress={confirmSolvePending}
           style={({pressed})=>[r.bannerCta,{backgroundColor:rc.plumBright,borderBottomWidth:4,borderBottomColor:rc.plumEdge},pressed&&{transform:[{translateY:2}]}]}>
           <Check size={13} color="#FFFFFF"/><Text style={[r.bannerCtaText,{color:'#FFFFFF'}]}>Çözdüm</Text>
+        </Pressable>
+      </LiquidGlass>
+    </View>}
+
+    {keyPick&&!sharing&&<View pointerEvents="box-none" style={[r.questionHost,{top:insets.top+(topBarVisible?66:14),left:insets.left+12,right:insets.right+12}]}>
+      <LiquidGlass style={r.questionPill}>
+        <View style={r.solveTop}>
+          <FileIcon size={16} color={c.apricot}/>
+          <Text numberOfLines={2} style={[r.bannerTitle,{flex:1}]}>Cevap anahtarı sayfasını seç</Text>
+        </View>
+        <Text style={r.bannerSub}>Sayfaları kaydırarak cevap anahtarının olduğu sayfaya git, sonra aşağıdaki düğmeye bas.</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="Vazgeç" onPress={()=>finishKeyPagePick(false)} style={r.bannerGhost}><Text style={r.bannerGhostText}>Vazgeç</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Sayfa ${page} cevap anahtarı sayfası olsun`} disabled={!page} onPress={()=>finishKeyPagePick(true)}
+          style={({pressed})=>[r.bannerCta,{backgroundColor:rc.plumBright,borderBottomWidth:4,borderBottomColor:rc.plumEdge},pressed&&{transform:[{translateY:2}]},!page&&r.disabled]}>
+          <Check size={13} color="#FFFFFF"/><Text style={[r.bannerCtaText,{color:'#FFFFFF'}]}>Bu sayfayı seç · Sayfa {page}</Text>
         </Pressable>
       </LiquidGlass>
     </View>}
@@ -1971,7 +2012,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     })()}
 
     {/* DENEME: PDF'e bağlı optik form */}
-    {runningExam&&!examOpen&&!sharing&&<ExamChip exam={runningExam} onPress={openExam} color="#FFFFFF" textStyle={r.examChipText}
+    {runningExam&&!isNotebook&&!examOpen&&!keyPick&&!sharing&&<ExamChip exam={runningExam} onPress={openExam} color="#FFFFFF" textStyle={r.examChipText}
       style={[r.examChip,{top:insets.top+64,right:insets.right+12,backgroundColor:rc.plumBright,borderBottomColor:rc.plumEdge}]}/>}
     {examMounted&&(()=>{
       const dock=examMode==='dock'||examMode==='side';
@@ -1993,7 +2034,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
           </Pressable>
         </View>
         <View style={{paddingTop:dock?0:8}}>
-          <ExamPanel embedded plus={plusActive} onNeedPlus={closeExam} bookId={book.id} bookTitle={book.name} bookSubject={book.subject}
+          <ExamPanel embedded plus={plusActive} onNeedPlus={closeExam} bookId={book.id} bookTitle={book.name} bookSubject={book.subject} bookTag={book.tag} onGoPage={p=>command({type:'page',page:p})} onPickKeyPage={startKeyPagePick}
             onMode={setExamMode} maxListHeight={dock?dockList:Math.min(Math.round(height*0.3),5*44)}/>
         </View>
       </Animated.View>;
@@ -2018,7 +2059,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
           {!!link&&<View style={r.qrCard}><View style={r.qrCode}><QRCode value={link} size={160} quietZone={12}/></View><Text style={[s.meta,r.center]}>Aynı Wi-Fi ağındaki arkadaşın Expo Go ile açabilir.</Text></View>}
           <View style={r.shareActions}>
             <Button title={busy?'Hazırlanıyor…':'QR ile paylaş'} icon={QrCode} primary disabled={busy||!page} onPress={()=>share(true)}/>
-            <Button title="PDF olarak gönder" icon={Share2} disabled={busy||!page} onPress={()=>share(false)}/>
+            <Button title={busy?'Hazırlanıyor…':'PDF olarak gönder'} icon={Share2} disabled={busy||!page} onPress={()=>share(false)}/>
           </View>
           <View style={r.roadmapPill}>
             <Bluetooth size={15} color={c.plum}/>
@@ -2034,8 +2075,8 @@ const r=StyleSheet.create({
   screen:{flex:1,backgroundColor:'#191520'},
   topWrap:{position:'absolute',gap:6,zIndex:20},
   topBar:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},
-  leftCluster:{flex:1,minWidth:110,flexDirection:'row',alignItems:'center',borderRadius:24,padding:3,gap:2},
-  rightCluster:{flexDirection:'row',alignItems:'center',flexShrink:0,borderRadius:24,padding:3,gap:2},
+  leftCluster:{flex:1,minWidth:0,flexShrink:1,flexDirection:'row',alignItems:'center',borderRadius:24,padding:3,gap:2},
+  rightCluster:{flexDirection:'row',alignItems:'center',flexShrink:1,borderRadius:24,padding:3,gap:2},
   titleWrap:{flex:1,paddingRight:8,minWidth:0},
   name:{color:'#FAF5FF',fontSize:13,fontWeight:'700'},
   subName:{color:'#D8C7E6',fontSize:11,fontWeight:'600',fontVariant:['tabular-nums']},
@@ -2080,7 +2121,6 @@ const r=StyleSheet.create({
   questionHost:{position:'absolute',alignItems:'center',zIndex:30},
   questionPill:{flexDirection:'row',alignItems:'center',flexWrap:'wrap',gap:6,paddingHorizontal:8,paddingVertical:7,borderRadius:20,maxWidth:520,width:'100%',alignSelf:'center'},
   solveTop:{flexDirection:'row',alignItems:'center',gap:8,width:'100%'},
-  reasonRow:{width:'100%',gap:5},
   reasonChips:{flexDirection:'row',flexWrap:'wrap',gap:6},
   reasonChip:{paddingHorizontal:10,paddingVertical:6,borderRadius:12,borderWidth:1.5,borderBottomWidth:3,borderColor:'rgba(255,255,255,0.28)',backgroundColor:'rgba(255,255,255,0.10)'},
   reasonChipText:{color:'#FAF5FF',fontSize:12,fontWeight:'800'},

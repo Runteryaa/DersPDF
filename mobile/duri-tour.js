@@ -4,10 +4,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowRight, ChevronLeft, X } from 'lucide-react-native';
 import { Button, EntryMotion, Mascot, useTheme } from './ui';
 
-export const DURI_TOUR_VERSION=4;
+export const DURI_TOUR_VERSION=5;
 export const DURI_TOUR=[
-  {id:'pdf',title:'İlk PDF’ini ekle',text:'Çalışmaya başlamak için bir PDF yeter. Bu düğmeyle telefonundaki dosyayı kitaplığa alırsın.',
+  {id:'pdf',title:'PDF ekle',text:'Çalışmaya başlamak için bir PDF yeter. Bu düğmeyle telefonundaki dosyayı kitaplığa alırsın.',
     action:'Dosya seçiciyi aç',panel:'book',detail:'Dersi ve varsa alt kategoriyi buradan seç. Dersinden emin değilsen + Alanı’nı kullanabilirsin. Kaydedersen PDF kitaplığında görünür.'},
+  {id:'notebooks',title:'Kitaplarım ve defterlerim',text:'Bu sekmeyle kitaplarını ve defterlerini ayırıyorsun. Defterlerim’e geçip “Defter oluştur” ile çizgili, kareli ya da noktalı bir defter açabilirsin. Defterler PDF olarak kaydolur, istediğin zaman not alabilirsin.'},
   {id:'exams',title:'Deneme sonuçların',text:'Denemeyi PDF’inin içinden başlatırsın: okuyucuda Araçlar’dan “Denemeye bağla” de, sağdaki optik formda işaretle. Bitirdiğin denemelerin netleri burada toplanır.'},
   {id:'room',title:'Duri’nin odası',text:'Çalıştıkça puan kazanırsın. Puanlarla Duri’ye şapka, gözlük, atkı, bandana ya da madalya alıp giydirebilirsin. Ana ekranda Duri’ye dokunursan seni şaşırtabilir.'},
   {id:'recap',title:'Çalışma özetin',text:'Haftalık, aylık ve yıllık özetini burada görürsün. Hangi ders ne kadar sürdü, hangi saatte verimlisin, geçen döneme göre nasılsın?'},

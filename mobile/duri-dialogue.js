@@ -24,6 +24,11 @@ const lines = {
     'Rafımızda boş yer var. Bugün ne çalışmak istersin?',
     'Ben hazırım! İlk kitabını ekleyince çalışma köşemiz tamam.',
   ],
+  firstNotebook: [
+    'İlk defterimiz hazır mı? Bir defter oluştur, beraber yazalım.',
+    'Boş sayfalar seni bekliyor. Çizgili mi, kareli mi?',
+    'Ben hazırım! İlk defterini açınca çalışma köşemiz tamam.',
+  ],
   breakAccepted: [
     'Olur, soluklan biraz. Hazır olunca buradayım.',
     'Mola iyi fikir. Ben burada kitapların başında beklerim.',
@@ -113,15 +118,11 @@ export function duriLine(kind, index, details) {
   return typeof line === 'function' ? line(details) : line;
 }
 
-// Gizli sürpriz: Duri çok nadiren bu kelimelerden birini söyler. Arayüzde renkli gösterilir.
+// Gizli sürpriz: Duri çok nadiren bu kelimelerden birini söyler. Normal Duri metni olarak gösterilir.
 export const EASTER_EGG_LINES = ['laptop', 'uh oh'];
 
-export function rollEasterEgg(chance = 0.04) {
+export function rollEasterEgg(chance = 0.01) {
   return Math.random() < chance ? EASTER_EGG_LINES[Math.floor(Math.random() * EASTER_EGG_LINES.length)] : null;
-}
-
-export function isEasterEgg(text) {
-  return EASTER_EGG_LINES.includes(text);
 }
 
 // Duri'ye dokununca: kısa, tatlı cevaplar. Gizli kelimeler ('laptop', 'uh oh') burada sık çıkar.
@@ -141,7 +142,7 @@ const TAP_LINES = [
 ];
 let lastTap = -1;
 
-export function tapLine(eggChance = 0.3) {
+export function tapLine(eggChance = 0.03) {
   if (Math.random() < eggChance) return EASTER_EGG_LINES[Math.floor(Math.random() * EASTER_EGG_LINES.length)];
   let index = Math.floor(Math.random() * (TAP_LINES.length - 1));
   if (index >= lastTap) index++;

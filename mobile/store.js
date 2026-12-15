@@ -35,6 +35,8 @@ ensureColumn('books', 'rotations', "TEXT DEFAULT '{}'");
 ensureColumn('books', 'cover_uri', "TEXT DEFAULT ''");
 ensureColumn('books', 'cover_style', "TEXT DEFAULT 'pdf'");
 ensureColumn('books', 'cover_page', 'INTEGER DEFAULT 1');
+// Kayıt türü: 'book' (PDF kitap) ya da 'notebook' (uygulama içi defter).
+ensureColumn('books', 'kind', "TEXT DEFAULT 'book'");
 ensureColumn('plan_goals', 'days', "TEXT DEFAULT ''");
 ensureColumn('plan_goals', 'reminder_enabled', 'INTEGER DEFAULT 1');
 ensureColumn('plan_goals', 'reminder_time', "TEXT DEFAULT '19:00'");
@@ -208,6 +210,15 @@ function computeStreak(now = Date.now()) {
 
 export const fileFor = id => new File(Paths.document, id + '.pdf');
 
+// Paylaşımdan önce dosyanın gerçekten var ve dolu olduğunu doğrular. iOS'ta eksik dosya
+// ham "You don't have access to the provided file" hatası üretir; bunun yerine açık bir mesaj verilir.
+export function assertShareable(file) {
+  if (!file.exists || !file.size) {
+    throw new Error('Paylaşılacak PDF dosyası bulunamadı. Kitabı kitaplıktan kaldırıp yeniden eklemeyi dene.');
+  }
+  return file;
+}
+
 export function restoreBookFile(id, uri) {
   const destination = fileFor(id);
   if (destination.exists) return;
@@ -220,21 +231,36 @@ export function restoreBookFile(id, uri) {
   }
 }
 
-export function importBook(asset, subject, tag, counts, categorized = true) {
+export function importBook(asset, subject, tag, counts, categorized = true, kind = 'book') {
   const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
   restoreBookFile(id, asset.uri);
   try {
     db.withTransactionSync(() => {
       rememberCategories(subject, tag);
       db.runSync(
-        'INSERT INTO books (id,name,subject,tag,counts,used,categorized) VALUES (?,?,?,?,?,?,?)',
-        id, asset.name, subject, tag, +counts, 0, +categorized
+        'INSERT INTO books (id,name,subject,tag,counts,used,categorized,kind) VALUES (?,?,?,?,?,?,?,?)',
+        id, asset.name, subject, tag, +counts, 0, +categorized, kind === 'notebook' ? 'notebook' : 'book'
       );
     });
   } catch (e) {
     try { fileFor(id).delete(); } catch {}
     throw e;
   }
+  return id;
+}
+
+// Galeriden seçilen fotoğrafı uygulamanın belgeler klasörüne kopyalar; kalıcı kapak dosyasının uri'sini döner.
+export function saveCoverPhoto(bookId, pickedUri) {
+  const ext = (/\.(png|webp|heic|jpe?g)$/i.exec(pickedUri || '')?.[1] || 'jpg').toLowerCase();
+  const destination = new File(Paths.document, 'cover-' + bookId + '-' + Date.now().toString(36) + '.' + ext);
+  try {
+    new File(pickedUri).copySync(destination);
+    if (!destination.exists || !destination.size) throw Error('Kapak fotoğrafı kopyalanamadı.');
+  } catch (error) {
+    try { if (destination.exists) destination.delete(); } catch {}
+    throw error;
+  }
+  return destination.uri;
 }
 
 export function moveBook(id, subject, tag, counts, categorized = true) {
@@ -370,7 +396,7 @@ export function dashboard() {
   const wStart = weekStartMs(now);
   const todayDow = new Date(now).getDay();
 
-  const books = db.getAllSync("SELECT id,name,subject,tag,counts,page,used,COALESCE(categorized,1) AS categorized,COALESCE(cover_uri,'') AS cover_uri,COALESCE(cover_style,'pdf') AS cover_style,COALESCE(cover_page,1) AS cover_page FROM books ORDER BY used DESC");
+  const books = db.getAllSync("SELECT id,name,subject,tag,counts,page,used,COALESCE(categorized,1) AS categorized,COALESCE(kind,'book') AS kind,COALESCE(cover_uri,'') AS cover_uri,COALESCE(cover_style,'pdf') AS cover_style,COALESCE(cover_page,1) AS cover_page FROM books ORDER BY used DESC");
   const goals = db.getAllSync('SELECT subject,tag,minutes,COALESCE(days,\'\') AS days,COALESCE(reminder_enabled,1) AS reminder_enabled,COALESCE(reminder_time,\'19:00\') AS reminder_time FROM plan_goals ORDER BY subject, tag');
   const totals = db.getAllSync(
     'SELECT subject,SUM(MIN(end,?)-MAX(start,?)) AS ms FROM sessions WHERE end>start AND end>? AND start<? GROUP BY subject',
@@ -551,10 +577,13 @@ export function deleteSignature(id) {
 export const REVIEW_STEPS_DAYS = [1, 3, 7, 14];
 const DAY_MS = 86400000;
 
+ensureColumn('reviews', 'oneoff', 'INTEGER DEFAULT 0');
+
+// Kullanıcının seçtiği gün tek seferlik hatırlatmadır; sonraki adımlar (1, 3, 7, 14) eklenmez.
 export function addReviewTopic(bookId, page, title, firstInDays = REVIEW_STEPS_DAYS[0]) {
   const id = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const base = Date.now();
-  db.runSync('INSERT INTO reviews (id,book_id,page,title,base,step,due,done) VALUES (?,?,?,?,?,0,?,0)',
+  db.runSync('INSERT INTO reviews (id,book_id,page,title,base,step,due,done,oneoff) VALUES (?,?,?,?,?,0,?,0,1)',
     id, bookId, page, title || '', base, base + firstInDays * DAY_MS);
   logDuriEvent('review_planned', { page });
   return id;
@@ -562,7 +591,7 @@ export function addReviewTopic(bookId, page, title, firstInDays = REVIEW_STEPS_D
 
 export function listReviews() {
   return db.getAllSync(
-    `SELECT r.id, r.book_id AS bookId, r.page, r.title, r.step, r.due, b.name, b.subject, COALESCE(b.tag,'') AS tag, b.counts
+    `SELECT r.id, r.book_id AS bookId, r.page, r.title, r.step, r.due, COALESCE(r.oneoff,0) AS oneoff, b.name, b.subject, COALESCE(b.tag,'') AS tag, b.counts
      FROM reviews r JOIN books b ON b.id=r.book_id WHERE r.done=0 ORDER BY r.due`);
 }
 
@@ -572,11 +601,11 @@ export function activeReviewCount() {
 
 // Tekrar yapıldı: bir sonraki aralığa geç. Son adımdan sonra konu tamamlanır.
 export function completeReviewStep(id) {
-  const row = db.getFirstSync('SELECT base, step FROM reviews WHERE id=?', id);
+  const row = db.getFirstSync('SELECT base, step, COALESCE(oneoff,0) AS oneoff FROM reviews WHERE id=?', id);
   if (!row) return null;
   const next = row.step + 1;
   awardPoints('review:' + id + ':' + next, 'review', 5);
-  if (next >= REVIEW_STEPS_DAYS.length) {
+  if (row.oneoff || next >= REVIEW_STEPS_DAYS.length) {
     db.runSync('UPDATE reviews SET step=?, done=1 WHERE id=?', next, id);
     return null;
   }
@@ -618,7 +647,10 @@ export function createExam({ name, minutes, key, bookId = '' }) {
 function parseExam(row) {
   if (!row) return null;
   const parse = (v, d) => { try { return JSON.parse(v); } catch { return d; } };
-  return { ...row, key: parse(row.key, []), answers: parse(row.answers, {}), result: parse(row.result, null) };
+  const key = parse(row.key, []), answers = parse(row.answers, {});
+  let result = parse(row.result, null);
+  if (row.status === 'done' && result && Array.isArray(key) && key.length) result = scoreExam(key, answers);
+  return { ...row, key, answers, result };
 }
 
 export const runningExamForBook = bookId =>
@@ -626,6 +658,10 @@ export const runningExamForBook = bookId =>
 export const listExams = () => db.getAllSync('SELECT * FROM exam_papers ORDER BY created DESC').map(parseExam);
 export const getExam = id => parseExam(db.getFirstSync('SELECT * FROM exam_papers WHERE id=?', id));
 export const deleteExam = id => db.runSync('DELETE FROM exam_papers WHERE id=?', id);
+
+// Cevap anahtarının PDF'teki sayfası (ops.): kontrol sırasında okuyucu oraya gider.
+export const examKeyPage = id => getPref('examKeyPage:' + id, '');
+export const setExamKeyPage = (id, page) => setPref('examKeyPage:' + id, page || '');
 
 export function startExam(id) {
   db.runSync("UPDATE exam_papers SET status='running', started=? WHERE id=?", Date.now(), id);
@@ -640,19 +676,35 @@ export function saveExamAnswers(id, answers) {
 }
 
 // Puan: 4 yanlış 1 doğruyu götürür (YKS/LGS biçimi). Ders bazında döker.
+// Ders anahtarı: büyük-küçük harf ve baş/son boşluk farkını yok sayar ("matematik" = "Matematik ").
+export const subjectKey = s => (s || 'Genel').trim().toLocaleLowerCase('tr');
+
+// Sıradaki otomatik deneme adı: "Deneme N" içindeki en büyük N + 1.
+export function nextExamName() {
+  let max = 0;
+  for (const e of listExams()) {
+    const m = /^Deneme (\d+)$/.exec((e.name || '').trim());
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return 'Deneme ' + (max + 1);
+}
+
 export function scoreExam(key, answers) {
   const bySubject = {};
-  let correct = 0, wrong = 0, blank = 0;
+  let correct = 0, wrong = 0, blank = 0, unscored = 0;
   key.forEach((k, i) => {
-    const subject = k.s || 'Genel';
-    const row = bySubject[subject] || (bySubject[subject] = { subject, correct: 0, wrong: 0, blank: 0 });
-    if (!k.a) return; // Anahtarı girilmemiş soru net hesabına girmez
+    const subject = (k.s || 'Genel').trim();
+    const id = subjectKey(subject);
+    const row = bySubject[id] || (bySubject[id] = { subject, correct: 0, wrong: 0, blank: 0 });
     const given = answers[i];
-    if (!given) { blank++; row.blank++; }
-    else if (given === k.a) { correct++; row.correct++; }
+    // Boş bırakılan soru, anahtarı girilmiş olsun ya da olmasın boştur.
+    if (!given) { blank++; row.blank++; return; }
+    // İşaretlenmiş ama anahtarı girilmemiş soru doğru/yanlış sayılamaz.
+    if (!k.a) { unscored++; return; }
+    if (given === k.a) { correct++; row.correct++; }
     else { wrong++; row.wrong++; }
   });
-  return { correct, wrong, blank, net: Math.round((correct - wrong / 4) * 100) / 100, subjects: Object.values(bySubject) };
+  return { correct, wrong, blank, unscored, net: Math.round((correct - wrong / 4) * 100) / 100, subjects: Object.values(bySubject) };
 }
 
 export function finishExam(id) {
@@ -672,7 +724,8 @@ export function examSubjectStats() {
   for (const e of listExams()) {
     if (e.status !== 'done' || !e.result) continue;
     for (const r of e.result.subjects) {
-      const t = totals[r.subject] || (totals[r.subject] = { subject: r.subject, correct: 0, wrong: 0, blank: 0, exams: 0 });
+      const id = subjectKey(r.subject);
+      const t = totals[id] || (totals[id] = { subject: r.subject.trim(), correct: 0, wrong: 0, blank: 0, exams: 0 });
       t.correct += r.correct; t.wrong += r.wrong; t.blank += r.blank; t.exams += 1;
     }
   }

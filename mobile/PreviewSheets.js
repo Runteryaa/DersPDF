@@ -1,14 +1,28 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{memo,useCallback,useEffect,useRef,useState} from 'react';
 import { FlatList, Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Button, EntryMotion, LiquidGlass, c, s } from './ui';
 import { FONT_FAMILIES, NOTE_COLORS, SHAPE_COLORS } from './preview-model';
 import { AlignCenter, AlignLeft, AlignRight, Bold, BookOpen, Check, FileText, Info, Italic, ListTree, Minus, Plus, Search, Trash2, Underline, X } from 'lucide-react-native';
+
+// Sayfa küçük resmi: yalnızca kendi resmi, aktifliği ya da numarası değişince yeniden çizilir.
+const ThumbCell=memo(function ThumbCell({num,uri,active,onGo}){
+  return <Pressable onPress={()=>onGo(num)} style={[st.sideThumb,active&&st.sideThumbActive]}>
+    {uri?<Image source={{uri}} style={{width:'100%',height:'100%'}} resizeMode="cover" fadeDuration={0}/>:
+    <View style={st.thumbFallback}><Text style={st.thumbFallbackTxt}>{num}</Text></View>}
+    <View style={[st.thumbBadge,active&&st.thumbBadgeActive]}>
+      <Text style={[st.thumbBadgeTxt,active&&{color:'#291D35'}]}>{num}</Text>
+    </View>
+  </Pressable>;
+});
 
 export function SidebarDrawer({
   tab,setTab,onClose,page,total,thumbs,pageNumbers,onViewableItemsChanged,viewabilityConfig,
   onGoPage,docInfo,onGoDest,searchQuery,setSearchQuery,onSearch,searchResults,onPickSearchPage,annotationCount,bookName,insets
 }){
   const [jumpInput,setJumpInput]=useState(String(page||1));
+  // Hücreler sabit bir geri çağrı kullanır; sayfa değişince liste baştan çizilmez.
+  const goRef=useRef(onGoPage);goRef.current=onGoPage;
+  const goPage=useCallback(n=>goRef.current?.(n),[]);
   useEffect(()=>{if(page)setJumpInput(String(page));},[page]);
 
   return <View style={[st.sidebarOverlay,{paddingTop:insets.top+8,paddingBottom:insets.bottom+8,paddingLeft:insets.left+8}]}>
@@ -51,18 +65,15 @@ export function SidebarDrawer({
           keyExtractor={item=>String(item)}
           columnWrapperStyle={{gap:8}}
           contentContainerStyle={{gap:8,paddingBottom:12}}
+          initialNumToRender={8}
+          maxToRenderPerBatch={6}
+          updateCellsBatchingPeriod={60}
+          windowSize={5}
+          removeClippedSubviews
+          extraData={page}
           onViewableItemsChanged={onViewableItemsChanged}
           viewabilityConfig={viewabilityConfig}
-          renderItem={({item})=>{
-            const active=item===page;
-            return <Pressable onPress={()=>onGoPage(item)} style={[st.sideThumb,active&&st.sideThumbActive]}>
-              {thumbs[item]?<Image source={{uri:thumbs[item]}} style={{width:'100%',height:'100%'}} resizeMode="cover"/>:
-              <View style={st.thumbFallback}><Text style={st.thumbFallbackTxt}>{item}</Text></View>}
-              <View style={[st.thumbBadge,active&&st.thumbBadgeActive]}>
-                <Text style={[st.thumbBadgeTxt,active&&{color:'#291D35'}]}>{item}</Text>
-              </View>
-            </Pressable>;
-          }}
+          renderItem={({item})=><ThumbCell num={item} uri={thumbs[item]} active={item===page} onGo={goPage}/>}
         />
       </View>}
 

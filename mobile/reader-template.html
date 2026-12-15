@@ -6,6 +6,9 @@ body{min-height:100dvh;touch-action:pan-x pan-y;overscroll-behavior:contain;back
 #scroller{position:fixed;inset:0;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 #stream{display:flex;flex-direction:column;align-items:center;gap:14px;padding:var(--top,64px) 12px var(--bottom,84px);min-height:100dvh;min-width:100%;width:max-content;transform-origin:0 0;will-change:transform}
 #stream.two-page{flex-direction:row;align-items:flex-start;gap:0;padding-inline:0}
+/* Yakınlaştırınca sayfanın çevresinde boş alan: sayfa kenarını ekranın rahat bir yerine çekebilirsin. */
+#stream.roomy{padding-top:calc(var(--top,64px) + 18vh);padding-bottom:calc(var(--bottom,84px) + 38vh)}
+#stream.roomy:not(.two-page){padding-inline:30vw}
 html.spread-snap{scroll-snap-type:x mandatory}
 .spread{display:flex;flex:none;position:relative;min-width:100vw;width:max-content;align-items:flex-start;justify-content:center;gap:12px;padding-inline:12px;scroll-snap-align:start;scroll-snap-stop:always}
 #stream.two-page .page{margin:0}
@@ -203,6 +206,7 @@ try{
       slot.el.style.width=width+'px';
       if(slot.textVp)slot.textEl.style.transform=`scale(${width/slot.textVp.width})`;
     }
+    stream.classList.toggle('roomy',zoom>1);
     updateSpreadSnap();
   }
 
@@ -745,7 +749,8 @@ try{
     const r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);
     const lum=(0.2126*r+0.7152*g+0.0722*b)/255;
     if(lum>0.32)return hex;
-    const t=0.78;
+    // Koyu zeminde okunsun diye biraz açılır; ton korunur (kırmızı pembeye, siyah griye döner, beyaza dönmez).
+    const t=0.45;
     const mix=v=>Math.round(v+(255-v)*t).toString(16).padStart(2,'0');
     return '#'+mix(r)+mix(g)+mix(b);
   }
@@ -767,7 +772,8 @@ try{
     const color=item.color||'#ac315d';
     const thick=item.thickness||(isHi?14:2.8);
     const opacity=isHi?Math.min(0.65,op):op;
-    const pts=(item.points||[]).map(pt=>{const v=view.convertToViewportPoint(pt[0],pt[1]);return [v[0],v[1],pt[2]||0];});
+    const f=n=>Math.round(n*100)/100;
+    const pts=(item.points||[]).map(pt=>{const v=view.convertToViewportPoint(pt[0],pt[1]);return [f(v[0]),f(v[1]),pt[2]||0];});
     if(!pts.length)return '';
     const dash=dashArray(item.style||'solid',s,thick);
     const dashAttr=dash.length?` stroke-dasharray="${dash.map(v=>+v.toFixed(2)).join(' ')}"`:'';
@@ -778,10 +784,17 @@ try{
       const r=(thick*(hasPressure&&pts[0][2]?0.6+pts[0][2]*0.8:1)*s)/2;
       body=`<circle cx="${pts[0][0]}" cy="${pts[0][1]}" r="${r}" fill="${color}" fill-opacity="${opacity}"/>`;
     }else if(hasPressure){
+      // Basınç bantları: aynı kalınlıktaki ardışık parçalar tek <path> olur. Parça başına <line> binlerce DOM
+      // elemanı üretip yakınlaştırma/kaydırmada WebView'ı çökertiyordu.
+      let bandW=null,d='';
+      const flush=()=>{if(d)body+=`<path d="${d}" stroke-width="${f(thick*bandW*s)}" ${common}/>`;d='';};
       for(let i=1;i<pts.length;i++){
         const pr=pts[i][2]>0?(0.55+pts[i][2]*0.9):1;
-        body+=`<line x1="${pts[i-1][0]}" y1="${pts[i-1][1]}" x2="${pts[i][0]}" y2="${pts[i][1]}" stroke-width="${thick*pr*s}" ${common}/>`;
+        const q=Math.round(pr*10)/10;
+        if(q!==bandW){flush();bandW=q;d=`M${pts[i-1][0]} ${pts[i-1][1]}`;}
+        d+=`L${pts[i][0]} ${pts[i][1]}`;
       }
+      flush();
     }else{
       let d=`M${pts[0][0]} ${pts[0][1]}`;
       for(let i=1;i<pts.length-1;i++){
@@ -2020,7 +2033,6 @@ try{
       activeTouches.clear();
       stylusPointerId=null;
       multiTouchLock=false;
-      if(wasNavigating&&!ps)requestAnimationFrame(()=>ensurePageVisible());
     }
   };
   document.addEventListener('touchend',endTouch,{passive:false});
@@ -2281,6 +2293,8 @@ try{
         pumpThumbs();
       }
     }catch(e){
+      // Açılış sırasında gelen düzen/yakınlaştırma mesajı belgeyi düşürmesin; yalnızca load ve pdfBlock fatal sayılır.
+      if(opening&&m.type!=='load'&&m.type!=='pdfBlock'){console.warn('reader: ignored '+m.type+' while opening',e&&e.message);return;}
       if(!disposed)send('error',{fatal:opening||m.type==='pdfBlock',
         message:e.name==='PasswordException'?'Bu PDF parola korumalı. Parola koruması kaldırılmış bir kopya aç.':e.message});
     }

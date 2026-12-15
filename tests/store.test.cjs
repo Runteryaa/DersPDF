@@ -152,3 +152,24 @@ test('weekly target agrees with the seven daily targets for different rest days'
   assert.equal(progress.minutes,90);
   assert.equal(progress.remainingMs,30*60000);
 });
+
+test('blank answers count as blank with or without an answer key, and old results are recomputed', t => {
+  const {store:s,id} = fixture(t);
+  const key = [{a:'A',s:'Matematik'},{a:'B',s:'matematik '},{a:'',s:'Matematik'},{a:'',s:'Matematik'},{a:'D',s:'Matematik'}];
+  // 1: doğru, 2: yanlış, 3: boş (anahtarsız), 4: işaretli ama anahtarsız, 5: boş (anahtarlı)
+  const answers = {0:'A',1:'C',3:'E'};
+  const r = s.scoreExam(key, answers);
+  assert.equal(r.correct, 1);
+  assert.equal(r.wrong, 1);
+  assert.equal(r.blank, 2);
+  assert.equal(r.unscored, 1);
+  assert.equal(r.subjects.length, 1);
+  assert.equal(r.net, 0.75);
+  // Eski sonuç (boşları eksik sayan) kayıtlı cevaplardan yeniden hesaplanır.
+  const examId = s.createExam({name:'Deneme 1',minutes:0,key,bookId:id});
+  s.saveExamAnswers(examId, answers);
+  s.startExam(examId);
+  s.finishExam(examId);
+  assert.equal(s.getExam(examId).result.blank, 2);
+  assert.equal(s.nextExamName(), 'Deneme 2');
+});

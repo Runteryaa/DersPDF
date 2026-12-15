@@ -1,9 +1,9 @@
 import React,{createContext,useContext,useEffect,useId,useLayoutEffect,useMemo,useRef,useState} from 'react';
-import { AccessibilityInfo, Animated, Easing, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, Animated, Easing, Image, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import * as SplashScreen from 'expo-splash-screen';
 import { Mascot } from './duri-mascot';
-import { isEasterEgg, tapLine } from './duri-dialogue';
+import { tapLine } from './duri-dialogue';
 import { SPLASH_BACKGROUND, SPLASH_LOGO_BOOK_CENTER, SPLASH_LOGO_BOOK_WIDTH, preloadSplashLogo } from './splash-brand';
 import Svg,{Circle,Defs,Ellipse,LinearGradient,Path,RadialGradient,Rect,Stop} from 'react-native-svg';
 import {
@@ -398,15 +398,6 @@ export const DURI_NAME='Duri';
 export { Mascot };
 
 // Gizli sürpriz cümlesi: her harf ayrı renkte, yanında ışıltı. Normal cümlelerden hemen ayrılır.
-const EGG_COLORS=['#FF5C5C','#FF9600','#FFC83D','#58CC02','#1CB0F6','#7C3AED','#FF4FA3'];
-export function EggText({text,size=22}){
-  const chars=Array.from(text);
-  return <Text accessibilityLabel={text} style={{fontSize:size,fontWeight:'900',letterSpacing:0.5}}>
-    <Text style={{fontSize:size*0.8}}>{'✨ '}</Text>
-    {chars.map((ch,i)=><Text key={i} style={{color:EGG_COLORS[i%EGG_COLORS.length]}}>{ch}</Text>)}
-    <Text style={{fontSize:size*0.8}}>{' ✨'}</Text>
-  </Text>;
-}
 
 export function MascotBubble({message,mood='cheer',action,animate=true}){
   const {s:ts}=useTheme();
@@ -424,7 +415,7 @@ export function MascotBubble({message,mood='cheer',action,animate=true}){
     <View style={ts.bubble}>
       <View style={ts.bubbleTail}/>
       <Text style={ts.bubbleTitle}>{DURI_NAME}</Text>
-      {isEasterEgg(shownMessage)?<EggText text={shownMessage}/>:<Text style={ts.bubbleText}>{shownMessage}</Text>}
+      <Text style={ts.bubbleText}>{shownMessage}</Text>
       {action}
     </View>
   </View>;
@@ -719,16 +710,93 @@ export const COVER_THEMES=[
   {id:'amber',label:'Kehribar',from:'#FFFBEB',to:'#FDE68A',spine:'#B45309',ink:'#451A03',chip:'rgba(180,83,9,0.12)'}
 ];
 
+// Defter şablonunun küçük önizlemesi: sayfa çerçevesi ve şablonun çizgi/kare/nokta deseni.
+export function NotebookTemplatePreview({template='lined',width=64,height=84}){
+  const {c:tc}=useTheme();
+  const W=64,H=84;
+  let d='',dots=[];
+  if(template==='lined'){
+    for(let y=18;y<H-6;y+=7)d+=`M6 ${y}H58`;
+  }else if(template==='grid'){
+    for(let x=6;x<=58;x+=7)d+=`M${x} 6V78`;
+    for(let y=6;y<=78;y+=7)d+=`M6 ${y}H58`;
+  }else if(template==='dots'){
+    for(let x=6;x<=58;x+=7)for(let y=6;y<=78;y+=7)dots.push([x,y]);
+  }
+  return <View style={{width,height,borderRadius:8,overflow:'hidden',borderWidth:1.5,borderColor:tc.line,backgroundColor:'#FFFFFF'}}>
+    <Svg width="100%" height="100%" viewBox={`0 0 ${W} ${H}`}>
+      {!!d&&<Path d={d} stroke={template==='lined'?'#BFC7E0':'#C9D0E6'} strokeWidth={template==='lined'?0.6:0.5} fill="none"/>}
+      {template==='lined'&&<Path d="M14 4V80" stroke="#F4B8B8" strokeWidth={0.8} fill="none"/>}
+      {dots.map(([x,y])=><Circle key={x+'-'+y} cx={x} cy={y} r={0.9} fill="#9AA3C2"/>)}
+    </Svg>
+  </View>;
+}
+
+// Fotoğraf kapağı stili: photo[-title][-fill][~zoom,x,y]; x/y kapak boyutuna oranlı kaydırma.
+export function parseCoverStyle(raw){
+  const [id,t]=String(raw||'pdf').split('~');
+  const [z,x,y]=(t||'').split(',').map(Number);
+  return {id,zoom:Number.isFinite(z)&&z>0?z:1,x:Number.isFinite(x)?x:0,y:Number.isFinite(y)?y:0};
+}
+export function coverStyleWith(id,t){
+  const z=Math.round(t.zoom*100)/100,x=Math.round(t.x*1000)/1000,y=Math.round(t.y*1000)/1000;
+  return z===1&&x===0&&y===0?id:`${id}~${z},${x},${y}`;
+}
+
+// Parmakla yakınlaştır (iki parmak) ve sürükle (bir parmak) ile fotoğraf kapağını yerleştirir.
+export function CoverPhotoEditor({book,height=250,transform,onChange}){
+  const w=height/1.414;
+  const state=useRef({}).current;
+  state.transform=transform;state.onChange=onChange;state.w=w;state.h=height;
+  const responder=useMemo(()=>{
+    const dist=t=>Math.hypot(t[0].pageX-t[1].pageX,t[0].pageY-t[1].pageY);
+    const mid=t=>({x:(t[0].pageX+t[1].pageX)/2,y:(t[0].pageY+t[1].pageY)/2});
+    const begin=e=>{
+      const t=e.nativeEvent.touches;
+      state.start={...state.transform,d:t.length>1?dist(t):0,n:t.length,m:t.length>1?mid(t):{x:t[0].pageX,y:t[0].pageY}};
+    };
+    return PanResponder.create({
+      onStartShouldSetPanResponder:()=>true,
+      onMoveShouldSetPanResponder:()=>true,
+      onPanResponderTerminationRequest:()=>false,
+      onPanResponderGrant:begin,
+      onPanResponderRelease:()=>{state.start=null;},
+      onPanResponderMove:e=>{
+        const t=e.nativeEvent.touches;
+        if(!t.length||!state.start)return;
+        if(t.length!==state.start.n){begin(e);return;}
+        const s=state.start;
+        const m=t.length>1?mid(t):{x:t[0].pageX,y:t[0].pageY};
+        let zoom=s.zoom;
+        if(t.length>1&&s.d>0)zoom=Math.min(5,Math.max(1,s.zoom*dist(t)/s.d));
+        const lim=0.5*zoom;
+        const x=Math.min(lim,Math.max(-lim,s.x+(m.x-s.m.x)/state.w));
+        const y=Math.min(lim,Math.max(-lim,s.y+(m.y-s.m.y)/state.h));
+        state.onChange({zoom,x,y});
+      }
+    });
+  },[]);
+  return <View {...responder.panHandlers} accessible accessibilityLabel="Fotoğrafı iki parmakla yakınlaştır, tek parmakla sürükle" style={{alignItems:'center'}}>
+    <BookCoverVisual book={book} height={height}/>
+  </View>;
+}
+
 export const BookCoverVisual=React.memo(function BookCoverVisual({book,height=176,fillWidth=false,capturing=false,style}){
   const {c:tc,dark}=useTheme();
+  const [box,setBox]=useState({w:0,h:0});
   const meta=subjectMeta(book?.subject||'',dark);
   const SubIcon=meta.Icon;
-  const themeId=book?.cover_style||'pdf';
+  const parsedStyle=parseCoverStyle(book?.cover_style);
+  const themeId=parsedStyle.id;
   const coverTheme=COVER_THEMES.find(t=>t.id===themeId)||COVER_THEMES[0];
-  const hasRealPdf=(themeId==='pdf'||!themeId)&&!!book?.cover_uri;
+  // Kapak kaynağı: PDF sayfası ya da galeriden seçilen fotoğraf (cover_uri dolu olduğu sürece).
+  // Fotoğraf kapağı stili: photo[-title][-fill]. title: ad şeridi, fill: kapağı doldur (kırpar), yoksa sığdır.
+  const isPhotoCover=themeId.startsWith('photo');
+  const photoFill=themeId.includes('-fill');
+  const hasRealPdf=(themeId==='pdf'||isPhotoCover||!themeId)&&!!book?.cover_uri;
   const sizeStyle=fillWidth?{width:'100%',aspectRatio:1/1.414}:{height,aspectRatio:1/1.414,maxWidth:'100%'};
 
-  return <View style={[sizeStyle,{
+  return <View onLayout={e=>{const {width,height:h}=e.nativeEvent.layout;setBox(b=>Math.abs(b.w-width)<0.5&&Math.abs(b.h-h)<0.5?b:{w:width,h});}} style={[sizeStyle,{
     borderRadius:12,
     overflow:'hidden',
     backgroundColor:hasRealPdf?'#FFFFFF':coverTheme.from,
@@ -738,7 +806,10 @@ export const BookCoverVisual=React.memo(function BookCoverVisual({book,height=17
     position:'relative'
   },style]}>
     {hasRealPdf?<>
-      <Image source={{uri:book.cover_uri}} style={StyleSheet.absoluteFill} resizeMode="contain" resizeMethod="resize" fadeDuration={0}/>
+      <Image source={{uri:book.cover_uri}} style={[StyleSheet.absoluteFill,isPhotoCover&&(parsedStyle.zoom!==1||parsedStyle.x||parsedStyle.y)&&{transform:[{translateX:parsedStyle.x*box.w},{translateY:parsedStyle.y*box.h},{scale:parsedStyle.zoom}]}]} resizeMode={photoFill?'cover':'contain'} resizeMethod="resize" fadeDuration={0}/>
+      {themeId.includes('-title')&&<View pointerEvents="none" style={{position:'absolute',left:0,right:0,bottom:0,paddingHorizontal:9,paddingVertical:7,backgroundColor:'rgba(24,16,34,0.72)'}}>
+        <Text numberOfLines={3} style={{color:'#FAF7F2',fontSize:12,fontWeight:'800',lineHeight:15}}>{(book?.name||'DersPDF').replace(/\.pdf$/i,'')}</Text>
+      </View>}
       <View pointerEvents="none" style={{position:'absolute',left:0,top:0,bottom:0,width:6,backgroundColor:meta.bar,opacity:0.9}}/>
       <View pointerEvents="none" style={{position:'absolute',left:6,top:0,bottom:0,width:1.5,backgroundColor:'rgba(0,0,0,0.16)'}}/>
     </>:<>

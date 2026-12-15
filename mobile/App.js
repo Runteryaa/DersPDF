@@ -6,9 +6,11 @@ import {
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { captureRef, releaseCapture } from 'react-native-view-shot';
 import * as Picker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 import * as Linking from 'expo-linking';
 import * as Sharing from 'expo-sharing';
 import { File, Paths } from 'expo-file-system';
+import { NOTEBOOK_PAGE_COUNTS, NOTEBOOK_TEMPLATES, createNotebookFile } from './notebook';
 import QRCode from 'react-native-qrcode-svg';
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import Reader from './Reader';
@@ -23,8 +25,8 @@ import { applyPlusColors,isThemeColor,nextHomeTheme,readThemeLibrary } from './p
 import { usePlus } from './use-plus';
 import { countAnnotations, exportAnnotatedPdf, normalizeAnnotations } from './preview-model';
 import {
-  bookAnnotationsState,createCategory,dashboard,deleteBook,deleteCategory,fileFor,importBook,moveBook,parseDays,removeGoal,
-  renameBook,saveBookCover,saveBookCoverStyle,saveDuriBreak,saveSettings,saveSetup,setGoal,
+  assertShareable,bookAnnotationsState,createCategory,dashboard,deleteBook,deleteCategory,fileFor,importBook,moveBook,parseDays,removeGoal,
+  renameBook,saveBookCover,saveBookCoverStyle,saveCoverPhoto,saveDuriBreak,saveSettings,saveSetup,setGoal,
   openQuestions,solveQuestion,targetForDay,weeklyTargetForGoal,goalWork,goalProgress,
   duriMemory,listReviews,completeReviewStep,removeReview,savePage,REVIEW_STEPS_DAYS,duriPoints
 } from './store';
@@ -35,13 +37,13 @@ import { DuriRoomPanel } from './duri-room';
 import { setOutfitPlus } from './duri-outfit';
 import { cancelNotification,clearExamCountdown,onNotificationOpen,scheduleExamCountdown,scheduleReview } from './notify';
 import {
-  AmbientCanvas,BookCoverVisual,BrandLockup,Button,COVER_THEMES,CategoryChip,Cover,DURI_NAME,EntryMotion,HeroArt,Mark,MascotBubble,
+  AmbientCanvas,BookCoverVisual,CoverPhotoEditor,coverStyleWith,BrandLockup,NotebookTemplatePreview,Button,COVER_THEMES,CategoryChip,Cover,DURI_NAME,EntryMotion,HeroArt,Mark,MascotBubble,
   ProgressRing,ScrollLockContext,SplashPortal,SubjectPill,SurfaceWash,ThemeProvider,ThemeToggle,
   haptic,s,subjectMeta,themes,useTheme
 } from './ui';
 import {
   ArrowRight, ArrowUpDown, Bell, BellOff, Bluetooth, CalendarDays, Check, CheckCircle2,
-  ChevronDown, ChevronLeft, ChevronRight, Clock3, Edit3, File as FileIcon, FilePlus2, Flame, FolderOpen, Layers, LibraryBig,
+  BookOpen, ChevronDown, ChevronLeft, ChevronRight, Clock3, Edit3, Lock, NotebookPen, File as FileIcon, FilePlus2, Flame, FolderOpen, Layers, LibraryBig,
   CalendarClock, HelpCircle, Repeat, Trophy, Minus, Moon, MoreHorizontal, Palette, PenLine, Play, Plus, QrCode, RefreshCw, Settings2,
   Share2, Sparkles, Star, Sun, Tag, Target, Trash2, TrendingUp, Upload, X
 } from 'lucide-react-native';
@@ -152,6 +154,15 @@ function buildLayout(t){
     bookArrow:{width:34,height:34,borderRadius:16,backgroundColor:t.lavender,alignItems:'center',justifyContent:'center'},
     countBadge:{paddingHorizontal:9,paddingVertical:3,borderRadius:12,backgroundColor:t.violet,borderWidth:1.5,borderBottomWidth:3,borderColor:t.edge,borderBottomColor:t.btnLip},
     countText:{color:t.plum,fontSize:12,fontWeight:'800'},
+    pager:{flexDirection:'row',alignItems:'center',justifyContent:'center',gap:8,flexWrap:'wrap',paddingTop:6},
+    pagerBtn:{minWidth:40,height:40,paddingHorizontal:8,borderRadius:13,alignItems:'center',justifyContent:'center',backgroundColor:t.violet,borderWidth:1.5,borderBottomWidth:3,borderColor:t.edge,borderBottomColor:t.btnLip},
+    pagerBtnOn:{backgroundColor:t.plumBright,borderColor:t.plumBright,borderBottomColor:t.plumEdge},
+    pagerText:{color:t.plum,fontSize:14,fontWeight:'800'},
+    libSwitch:{flexDirection:'row',alignSelf:'stretch',padding:4,gap:4,borderRadius:18,backgroundColor:t.violet,borderWidth:1.5,borderBottomWidth:3,borderColor:t.edge,borderBottomColor:t.btnLip},
+    libSeg:{flex:1,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:7,minHeight:44,borderRadius:14},
+    libSegOn:{backgroundColor:t.plumBright,borderWidth:1.5,borderBottomWidth:4,borderColor:t.plumBright,borderBottomColor:t.plumEdge},
+    libSegText:{color:t.plum,fontSize:14,fontWeight:'800'},
+    libSegTextOn:{color:'#FFFFFF'},
     // Compact Tabbed Panel
     tabBar:{flexDirection:'row',gap:6,padding:5,borderRadius:20,backgroundColor:t.lavender,borderWidth:1.5,borderColor:t.line},
     tabPill:{flex:1,minHeight:42,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:5,paddingHorizontal:8,paddingVertical:7,borderRadius:16,borderWidth:1.5,borderBottomWidth:4,borderColor:'transparent',borderBottomColor:'transparent'},
@@ -166,7 +177,7 @@ function buildLayout(t){
     weekDayName:{fontSize:11,fontWeight:'800',color:t.muted},
     weekDayVal:{fontSize:11,fontWeight:'800',color:t.ink,fontVariant:['tabular-nums']},
     goalGrid:{flexDirection:'row',flexWrap:'wrap',gap:8},
-    goalCardWrap:{flexGrow:1,flexBasis:'47%',minWidth:185},
+    goalCardWrap:{flexGrow:1,flexBasis:'47%',minWidth:150,maxWidth:'100%'},
     detailRow:{padding:11,borderRadius:17,backgroundColor:t.lavender,borderWidth:1.5,borderBottomWidth:4,borderColor:t.line,borderBottomColor:t.btnLip,gap:7},
     detailTrack:{height:7,borderRadius:4,backgroundColor:t.badgeTrack,overflow:'hidden'},
     detailFill:{height:7,borderRadius:4},
@@ -185,7 +196,7 @@ function buildLayout(t){
     sessionDur:{fontSize:12,fontWeight:'800',fontVariant:['tabular-nums']},
     // Theme Visual Selection Cards (Duolingo Style)
     themeRow:{flexDirection:'row',flexWrap:'wrap',gap:12},
-    themeCard:{flexGrow:1,flexBasis:'46%',minWidth:156,borderRadius:24,padding:14,borderWidth:2,borderBottomWidth:5,gap:12},
+    themeCard:{flexGrow:1,flexBasis:'46%',minWidth:120,maxWidth:'100%',borderRadius:24,padding:14,borderWidth:2,borderBottomWidth:5,gap:12},
     themePreviewFrame:{height:96,borderRadius:15,padding:10,borderWidth:1.5,justifyContent:'space-between',overflow:'hidden'},
     themePreviewBar:{height:14,borderRadius:7,width:'62%'},
     themePreviewRow:{flexDirection:'row',alignItems:'center',gap:6},
@@ -216,7 +227,7 @@ function buildLayout(t){
     wizardPress:{transform:[{translateY:2}],opacity:0.94},
     kicker:{fontSize:11,fontWeight:'800',letterSpacing:0.5,textTransform:'uppercase',color:t.plum},
     grid:{flexDirection:'row',flexWrap:'wrap',gap:9},
-    subjectTile:{flexGrow:1,flexBasis:'46%',minWidth:132,minHeight:72,flexDirection:'row',alignItems:'center',gap:10,padding:10,borderRadius:22,borderWidth:2,borderBottomWidth:5},
+    subjectTile:{flexGrow:1,flexBasis:'46%',minWidth:110,maxWidth:'100%',minHeight:72,flexDirection:'row',alignItems:'center',gap:10,padding:10,borderRadius:22,borderWidth:2,borderBottomWidth:5},
     tileText:{fontSize:17,fontWeight:'900',color:t.ink,letterSpacing:-0.1},
     tileCheck:{width:22,height:22,borderRadius:11,borderWidth:1.5,borderColor:t.edge,alignItems:'center',justifyContent:'center'},
     subjectBanner:{flexDirection:'row',alignItems:'center',gap:12,paddingBottom:8,borderBottomWidth:1,borderColor:t.line},
@@ -439,7 +450,7 @@ function FloatingPanel({title,onClose,children,footer,revealBackground=false,bot
   </View>;
 }
 
-function CategoryEditor({names,kind,onAdd,onDelete,selected,onPick}){
+function CategoryEditor({names,kind,onAdd,onDelete,selected,onPick,lockedNames=[]}){
   const {c:colors,s:styles,dark}=useTheme();
   const [name,setName]=useState('');
   const isTag=kind==='tag';
@@ -466,14 +477,15 @@ function CategoryEditor({names,kind,onAdd,onDelete,selected,onPick}){
       <Button title="Ekle" icon={Plus} primary disabled={!name.trim()} onPress={add}/>
     </View>
     {(isTag?['',...names]:names).map(value=>{
-      const fixed=isTag?!value:PRESET_SUBJECTS.includes(value);
+      const locked=isTag&&!!value&&lockedNames.includes(value);
+      const fixed=isTag?(!value||locked):PRESET_SUBJECTS.includes(value);
       const label=value||'Genel';
       const meta=isTag?null:subjectMeta(value,dark);
       const Icon=meta?.Icon||Tag;
       const badge=<View style={{width:38,height:38,borderRadius:13,alignItems:'center',justifyContent:'center',backgroundColor:meta?.tint||colors.lavender}}>
         <Icon size={18} color={meta?.accent||colors.plum}/>
       </View>;
-      const sub=isTag?(value?'Senin eklediğin':'Alt kategorisiz kitaplar'):(fixed?'Hazır ders':'Senin eklediğin');
+      const sub=isTag?(locked?'Sınıfına göre sabit':value?'Senin eklediğin':'Alt kategorisiz kitaplar'):(fixed?'Hazır ders':'Senin eklediğin');
       return <View key={value} style={{flexDirection:'row',alignItems:'center',gap:10,minHeight:58,padding:8,borderRadius:16,borderWidth:1.5,borderBottomWidth:4,
         borderColor:onPick&&selected===value?colors.plumBright:colors.line,borderBottomColor:onPick&&selected===value?colors.plumEdge:colors.edge,
         backgroundColor:onPick&&selected===value?colors.lavender:colors.paper}}>
@@ -549,8 +561,26 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
       setPendingTags([]);
       return;
     }
+    const nextTags=suggestedTags(nextPath,focus);
+    const same=name=>nextTags.some(tag=>tag.toLocaleLowerCase('tr')===name.toLocaleLowerCase('tr'));
+    // Önceki sınıfa ait sabit alt kategoriler: yeni sınıfta yoksa kaydedilmemiş her yerden kaldırılır.
+    const stale=recommendations.filter(tag=>!same(tag)&&!data.tags.includes(tag));
+    if(stale.length){
+      const gone=name=>stale.includes(name);
+      setDraftTag(tag=>gone(tag)?'':tag);
+      setBookTag(tag=>gone(tag)?'':tag);
+      setAddedBooks(books=>books.map(book=>gone(book.tag)?{...book,tag:''}:book));
+      setSubjectPlans(prev=>Object.fromEntries(Object.entries(prev).map(([subject,entries])=>{
+        const seen=new Set();
+        const next=entries.map(entry=>gone(entry.tag)?{...entry,tag:''}:entry).filter(entry=>{
+          if(seen.has(entry.tag))return false;
+          seen.add(entry.tag);return true;
+        });
+        return [subject,next];
+      })));
+    }
     setProfile({path:nextPath.id,focus});
-    setPendingTags(suggestedTags(nextPath,focus).filter(tag=>!findExistingTag(tag)));
+    setPendingTags(tags=>[...tags.filter(tag=>!recommendations.includes(tag)&&!same(tag)),...nextTags]);
   }
   const [subjIndex,setSubjIndex]=useState(0);
   const librarySubjects=[...new Set([...data.subjects,...data.books.map(b=>b.subject),...data.goals.map(g=>g.subject)])].filter(v=>v&&v!=='+');
@@ -585,7 +615,7 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
   const [addedBooks,setAddedBooks]=useState([]);
   const plannedTags=Object.values(subjectPlans).flatMap(entries=>entries.map(entry=>entry.tag));
   const usedTags=[...data.tags,...plannedTags,...addedBooks.map(book=>book.tag)].filter(Boolean);
-  const setupTags=[...new Set([...usedTags,...pendingTags])];
+  const setupTags=[...new Set([...recommendations,...usedTags,...pendingTags])];
   const findExistingTag=tag=>usedTags.find(name=>name.toLocaleLowerCase('tr')===tag.toLocaleLowerCase('tr'));
   const [guideReaction,setGuideReaction]=useState(null);
 
@@ -874,9 +904,9 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
           <Text style={ts.meta}>Seçtiklerin tüm derslerde kullanılabilir. Genel her zaman hazır.</Text>
           <View style={ts.row}>{recommendations.map(tag=>{
             const existing=findExistingTag(tag);
-            const selected=pendingTags.includes(tag);
+            // Sınıfın önerileri sabittir: seçili görünür, dokunulunca kapanmaz (sınıf değişince kendiliğinden kalkar).
             return existing?<View key={tag} style={layout.planItem}><Check size={16} color={tc.emerald}/><Text style={ts.field}>{existing} · Mevcut</Text></View>:
-              <CategoryChip key={tag} tag={tag} selected={selected} onPress={()=>setPendingTags(tags=>selected?tags.filter(t=>t!==tag):[...tags,tag])}/>;
+              <CategoryChip key={tag} tag={tag} selected onPress={()=>{haptic.tap();}}/>;
           })}</View>
         </>}
       </EntryMotion>}
@@ -1074,7 +1104,7 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
             const meta=subjectMeta(sub,dark);
             const Icon=meta.Icon;
             if(!items.length){
-              return [<View key={sub} style={[layout.planItem,{flexGrow:1,flexBasis:'46%',minWidth:170}]}>
+              return [<View key={sub} style={[layout.planItem,{flexGrow:1,flexBasis:'46%',minWidth:130,maxWidth:'100%'}]}>
                 <View style={[layout.tileIcon,{backgroundColor:meta.tint}]}><Icon size={16} color={meta.accent}/></View>
                 <View style={{flex:1,minWidth:0}}>
                   <Text numberOfLines={1} style={ts.field}>{sub}</Text>
@@ -1083,7 +1113,7 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
                 <CheckCircle2 size={17} color={tc.emerald}/>
               </View>];
             }
-            return items.map(cfg=><View key={`${sub}::${cfg.tag}`} style={[layout.planItem,{flexGrow:1,flexBasis:'46%',minWidth:170}]}>
+            return items.map(cfg=><View key={`${sub}::${cfg.tag}`} style={[layout.planItem,{flexGrow:1,flexBasis:'46%',minWidth:130,maxWidth:'100%'}]}>
               <View style={[layout.tileIcon,{backgroundColor:meta.tint}]}><Icon size={16} color={meta.accent}/></View>
               <View style={{flex:1,minWidth:0}}>
                 <Text numberOfLines={1} style={ts.field}>{sub}{cfg.tag?` › ${cfg.tag}`:''}</Text>
@@ -1192,7 +1222,7 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
       </View>
     </KeyboardAvoidingView>
     {tagEditor&&<FloatingPanel title="Alt kategori seç" onClose={()=>{Keyboard.dismiss();setTagEditor(null);}}>
-      <CategoryEditor kind="tag" names={setupTags} selected={tagEditor==='book'?bookTag:draftTag}
+      <CategoryEditor kind="tag" names={setupTags} lockedNames={recommendations} selected={tagEditor==='book'?bookTag:draftTag}
         onPick={value=>{Keyboard.dismiss();(tagEditor==='book'?setBookTag:selectDraftTag)(value);setTagEditor(null);}}
         onAdd={name=>{
           if(setupTags.some(tag=>tag.toLocaleLowerCase('tr')===name.trim().toLocaleLowerCase('tr'))){
@@ -1201,6 +1231,7 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
           return onAddTag(name);
         }}
         onDelete={name=>{
+          if(recommendations.includes(name)){Alert.alert('Bu alt kategori seçtiğin sınıfa göre sabit.','Sınıfı değiştirirsen kendiliğinden kalkar. Dilediğin başka alt kategoriyi ekleyebilirsin.');return;}
           const remove=()=>{
             setPendingTags(tags=>tags.filter(tag=>tag!==name));
             if(draftTag===name)setDraftTag('');
@@ -1251,6 +1282,9 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
   const [failedCovers,setFailedCovers]=useState({});
   const [manualCoverJob,setManualCoverJob]=useState(null);
   const [optBook,setOptBook]=useState(null);
+  const [photoSetup,setPhotoSetup]=useState(null);
+  const [libraryKind,setLibraryKind]=useState('book');
+  const [shelfPage,setShelfPage]=useState(0);
   const [optTitle,setOptTitle]=useState('');
   const [optCoverPage,setOptCoverPage]=useState(1);
   const [shareBook,setShareBook]=useState(null);
@@ -1267,11 +1301,15 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
   const wide=width>height||width>=680;
   const [gridWidth,setGridWidth]=useState(0);
   const gridGap=layout.coverGrid.gap;
-  const columns=Math.max(1,Math.floor((gridWidth+gridGap)/(148+gridGap)));
-  const cardWidth=gridWidth?Math.min(204,Math.floor((gridWidth+gridGap)/columns)-gridGap):148;
+  // Defterlerde sayfada 2 kutu var: her biri tam genişlikte büyür. Kitaplarda ızgara aynı kalır.
+  const notebookView=libraryKind==='notebook';
+  const columns=notebookView?2:Math.max(1,Math.floor((gridWidth+gridGap)/(148+gridGap)));
+  const cardWidth=gridWidth?(notebookView?Math.floor((gridWidth-gridGap)/2):Math.min(204,Math.floor((gridWidth+gridGap)/columns)-gridGap)):148;
   const subjects=[...new Set([...(data.subjects||['Matematik','Türkçe']),...data.books.map(b=>b.subject),...data.goals.map(g=>g.subject),'+'])];
   const tags=data.tags;
-  const booksInFilter=data.books.filter(book=>filter==='Tümü'||book.subject===filter);
+  // Kitaplık: PDF kitaplar ya da defterler (libraryKind ile değişir).
+  const libraryBooks=data.books.filter(b=>(b.kind||'book')===libraryKind);
+  const booksInFilter=libraryBooks.filter(book=>filter==='Tümü'||book.subject===filter);
   const tagBookCounts=new Map();
   for(const book of booksInFilter){
     if(book.tag)tagBookCounts.set(book.tag,(tagBookCounts.get(book.tag)||0)+1);
@@ -1445,6 +1483,87 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
     };
   },[asset,form]);
 
+  // Defter: seçilen şablonla boş bir PDF üretir ve normal "kitaplığa ekle" (kategori) akışına verir.
+  const [nbName,setNbName]=useState(''),[nbTemplate,setNbTemplate]=useState('lined'),[nbPages,setNbPages]=useState(50),[nbBusy,setNbBusy]=useState(false);
+  const [nbCover,setNbCover]=useState({style:'pdf',uri:''});
+  function openNotebook(){
+    haptic.tap();
+    const used=data.books.filter(b=>/^Defter\b/i.test(b.name||'')).length;
+    setNbName('Defter '+(used+1));setNbTemplate('lined');setNbPages(50);setNbCover({style:'pdf',uri:''});
+    setForm('notebook');
+  }
+  async function makeNotebook(){
+    if(nbBusy)return;
+    setNbBusy(true);
+    try{
+      const file=await createNotebookFile({name:nbName,template:nbTemplate,pages:nbPages});
+      haptic.pick();
+      stage({...file,cover:nbCover,kind:'notebook'});
+    }catch(e){Alert.alert('Defter oluşturulamadı',e.message);}
+    finally{setNbBusy(false);}
+  }
+
+  // Kapak: hazır tema ya da galeriden fotoğraf. Fotoğraf, kitap kaydedildikten sonra kalıcı klasöre kopyalanır.
+  // Galeriden (fotoğraf kitaplığından) seçer; dosya tarayıcısı açılmaz.
+  async function pickCoverPhoto(){
+    try{
+      const result=await ImagePicker.launchImageLibraryAsync({mediaTypes:['images'],allowsEditing:false,quality:0.9,base64:false});
+      if(result.canceled||!result.assets?.length)return null;
+      haptic.pick();
+      return result.assets[0].uri;
+    }catch(e){Alert.alert('Fotoğraf seçilemedi',e.message);return null;}
+  }
+  // Fotoğraf kapak DersPDF Plus özelliği: ücretsiz kullanıcı Plus sayfasına yönlendirilir.
+  function requirePlusForPhoto(){
+    if(!plus.active){
+      haptic.tap();
+      // Kapak seçenekleri bir Modal (üst katman): Plus ekranının görünmesi için önce kapanmalı.
+      setOptBook(null);
+      openPlusForm('plus',null);
+      return false;
+    }
+    return true;
+  }
+  // Fotoğraf seçilince ayar balonu açılır: ad şeridi ve sığdır/doldur anahtarları, canlı önizleme.
+  const photoStyleOf=s=>coverStyleWith('photo'+(s.title?'-title':'')+(s.fill?'-fill':''),s.t||{zoom:1,x:0,y:0});
+  function openPhotoSetup(uri,target,book=null){
+    setPhotoSetup({uri,target,book,title:false,fill:false,step:null,t:{zoom:1,x:0,y:0}});
+  }
+  function cancelPhotoSetup(){
+    const s=photoSetup;
+    setPhotoSetup(null);
+    if(s?.target==='book'&&s.book)setOptBook(s.book);
+  }
+  function savePhotoSetup(){
+    const s=photoSetup;
+    if(!s)return;
+    const style=photoStyleOf(s);
+    setPhotoSetup(null);
+    if(s.target==='nb'){setNbCover({style,uri:s.uri});return;}
+    try{
+      saveBookCover(s.book.id,saveCoverPhoto(s.book.id,s.uri),1,style);
+      const next=dashboard();refresh(next);
+      setOptBook(next.books.find(x=>x.id===s.book.id)||null);
+    }catch(e){Alert.alert('Kapak kaydedilemedi',e.message);}
+  }
+  async function pickNbPhoto(){
+    if(!requirePlusForPhoto())return;
+    const uri=await pickCoverPhoto();
+    if(uri)openPhotoSetup(uri,'nb');
+  }
+  function applyNewCover(bookId,cover){
+    if(!cover)return;
+    if(String(cover.style).startsWith('photo')&&cover.uri)saveBookCover(bookId,saveCoverPhoto(bookId,cover.uri),1,cover.style);
+    else if(cover.style&&cover.style!=='pdf')saveBookCoverStyle(bookId,cover.style);
+  }
+  async function pickBookPhoto(book){
+    if(!requirePlusForPhoto())return;
+    const uri=await pickCoverPhoto();
+    if(!uri||!book)return;
+    setOptBook(null);
+    openPhotoSetup(uri,'book',book);
+  }
+
   async function pick(){
     haptic.tap();
     try{const result=await Picker.getDocumentAsync({type:'application/pdf',copyToCacheDirectory:Platform.OS!=='android'});
@@ -1603,7 +1722,9 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
     try{
       if(form==='book'){
         const cleanTag=category==='+'?'':(tag||'').trim();
-        importBook(asset,category,cleanTag,category!=='+'||counts,true);
+        const newId=importBook(asset,category,cleanTag,category!=='+'||counts,true,asset?.kind||'book');
+        applyNewCover(newId,asset?.cover);
+        setLibraryKind(asset?.kind==='notebook'?'notebook':'book');
         setFilter(category);setTagFilter(cleanTag);
       }else if(form==='move'||form==='categorize'){
         const cleanTag=category==='+'?'':(tag||'').trim();
@@ -1714,10 +1835,10 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
 
   // Subject book counts & completion status for badges on SubjectPill
   const bookCountsBySub=useMemo(()=>{
-    const map={'Tümü':data.books.length};
-    for(const b of data.books)map[b.subject]=(map[b.subject]||0)+1;
+    const map={'Tümü':libraryBooks.length};
+    for(const b of libraryBooks)map[b.subject]=(map[b.subject]||0)+1;
     return map;
-  },[data.books]);
+  },[data.books,libraryKind]);
 
   const orderedSubjects=useMemo(()=>{
     const nonEmpty=subjects.filter(v=>(bookCountsBySub[v]||0)>0).sort((a,b)=>(bookCountsBySub[b]||0)-(bookCountsBySub[a]||0));
@@ -1778,6 +1899,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
 
   function getDuriPrompt(){
     if(!data.books.length){
+      if(libraryKind==='notebook')return {kind:'firstNotebook',mood:'curious',cta:'Defter oluştur',onCta:openNotebook};
       return {kind:'firstBook',mood:'curious',cta:'PDF ekle',onCta:pick};
     }
 
@@ -1838,7 +1960,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
   useLayoutEffect(()=>{
     if(!duriVisible||lastDuriCue.current===duriCue)return;
     lastDuriCue.current=duriCue;
-    setDuriDialogue({cue:duriCue,index:nextDuriVariant(duriKind),egg:rollEasterEgg(0.04)});
+    setDuriDialogue({cue:duriCue,index:nextDuriVariant(duriKind),egg:rollEasterEgg(0.01)});
   },[duriCue,duriKind,duriVisible]);
   const longBreakAt=coachingPrompt.longBreakAt;
   useEffect(()=>{
@@ -1849,6 +1971,11 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
   const duriMessage=duriDialogue?.cue===duriCue&&duriDialogue.egg?duriDialogue.egg:duriLine(duriKind,duriDialogue?.cue===duriCue?duriDialogue.index:0,coachingPrompt.details);
 
   const shown=shelfTag?booksInFilter.filter(book=>book.tag===shelfTag):booksInFilter;
+  const SHELF_PAGE_SIZE=libraryKind==='notebook'?2:8;
+  const shelfPageCount=Math.max(1,Math.ceil(shown.length/SHELF_PAGE_SIZE));
+  const shelfPageNow=Math.min(shelfPage,shelfPageCount-1);
+  const pagedBooks=shown.slice(shelfPageNow*SHELF_PAGE_SIZE,(shelfPageNow+1)*SHELF_PAGE_SIZE);
+  useEffect(()=>{setShelfPage(0);},[libraryKind,filter,shelfTag]);
   const visibleGoals=showAllGoals?breakdown:breakdown.slice(0,6);
 
   const autoCoverTarget=useMemo(()=>{
@@ -1918,8 +2045,9 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
         const doc=await PDFDocument.load(await file.bytes());
         await exportAnnotatedPdf(doc,anns,rots,{StandardFonts,degrees,rgb});
         file=new File(Paths.cache,shareBook.id+'-cizimli.pdf');
-        file.write(await doc.save());
+        file.writeSync(await doc.save());
       }
+      assertShareable(file);
       if(qr){
         const link=await localShareLink(file,({bytesSent,totalBytes})=>setShareProgress({received:bytesSent,total:totalBytes}));
         haptic.success();
@@ -1936,15 +2064,35 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
   }
 
   const shelf=<View style={ts.section} onLayout={e=>{libraryPosition.current.shelfY=e.nativeEvent.layout.y;}}>
+    <EntryMotion motionKey={libraryKind}>
     <View style={ts.between}>
       <View style={ts.row}>
-        <Text accessibilityRole="header" style={ts.title}>Kitaplığım</Text>
-        <View style={layout.countBadge}><Text style={layout.countText}>{data.books.length}</Text></View>
+        <Text accessibilityRole="header" style={ts.title}>{libraryKind==='book'?'Kitaplığım':'Defterlerim'}</Text>
+        <View style={layout.countBadge}><Text style={layout.countText}>{libraryBooks.length}</Text></View>
       </View>
       <View style={ts.row}>
         <View ref={tourTargets.categories} collapsable={false}><Button title="Kategorileri yönet" icon={FolderOpen} onPress={openCategories}/></View>
-        <View ref={tourTargets.pdf} collapsable={false}><Button title="PDF ekle" icon={FilePlus2} primary onPress={pick}/></View>
+        {libraryKind==='notebook'
+          ?<Button title="Defter oluştur" icon={NotebookPen} primary onPress={openNotebook}/>
+          :<>
+            <Button title="Defter oluştur" icon={NotebookPen} onPress={openNotebook}/>
+            <View ref={tourTargets.pdf} collapsable={false}><Button title="PDF ekle" icon={FilePlus2} primary onPress={pick}/></View>
+          </>}
       </View>
+    </View>
+
+    </EntryMotion>
+
+    <View ref={tourTargets.notebooks} collapsable={false} style={[layout.libSwitch,{marginTop:12}]} accessibilityRole="tablist">
+      {[['book','Kitaplarım',BookOpen],['notebook','Defterlerim',NotebookPen]].map(([id,label,Icon])=>{
+        const on=libraryKind===id;
+        return <Pressable key={id} accessibilityRole="tab" accessibilityState={{selected:on}} accessibilityLabel={label}
+          style={[layout.libSeg,on&&layout.libSegOn]}
+          onPress={()=>{if(on)return;haptic.pick();setLibraryKind(id);setFilter('Tümü');setTagFilter('');}}>
+          <Icon size={18} strokeWidth={2.4} color={on?'#FFFFFF':layout.libSegText?.color}/>
+          <Text style={[layout.libSegText,on&&layout.libSegTextOn]}>{label}</Text>
+        </Pressable>;
+      })}
     </View>
 
     <View style={layout.filters}>
@@ -1969,17 +2117,23 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
       </ScrollView>}
     </View>
 
-    <EntryMotion motionKey={JSON.stringify([filter,shelfTag])}>
+    <EntryMotion motionKey={JSON.stringify([libraryKind,filter,shelfTag,shelfPageNow])}>
     {!shown.length&&<View style={[ts.card,layout.empty]}>
       <SurfaceWash from={tc.lavender} to={tc.paper}/>
       <View style={{flexDirection:'row',alignItems:'flex-end',marginBottom:2}}>{[1,0,2].map((seed,i)=><View key={seed} style={{marginLeft:i?-9:0,transform:[{rotate:(i-1)*12+'deg'},{translateY:i===1?-5:0}]}}><Cover seed={seed}/></View>)}</View>
-      <Text style={ts.field}>{data.books.length?'Bu rafta henüz kitap yok':'Kitaplığın henüz boş'}</Text>
-      <Text style={[ts.meta,layout.center]}>{data.books.length?'Başka bir ders seçebilir veya bu rafa PDF ekleyebilirsin.':'İlk çalışma kitabını ekleyip sayaçla takip etmeye başla.'}</Text>
-      <Button title={data.books.length?'Buraya PDF ekle':'İlk PDF’ini seç'} icon={FilePlus2} primary onPress={pick}/>
+      {libraryKind==='notebook'?<>
+        <Text style={ts.field}>{libraryBooks.length?'Bu rafta henüz defter yok':'Defterlerin henüz boş'}</Text>
+        <Text style={[ts.meta,layout.center]}>{libraryBooks.length?'Başka bir ders seçebilir veya bu rafa yeni bir defter ekleyebilirsin.':'Çizgili, kareli veya noktalı bir defter oluşturup çalışmaya başla.'}</Text>
+        <Button title={libraryBooks.length?'Buraya defter ekle':'İlk defterini oluştur'} icon={NotebookPen} primary onPress={openNotebook}/>
+      </>:<>
+        <Text style={ts.field}>{data.books.length?'Bu rafta henüz kitap yok':'Kitaplığın henüz boş'}</Text>
+        <Text style={[ts.meta,layout.center]}>{data.books.length?'Başka bir ders seçebilir veya bu rafa PDF ekleyebilirsin.':'İlk çalışma kitabını ekleyip sayaçla takip etmeye başla.'}</Text>
+        <Button title={data.books.length?'Buraya PDF ekle':'İlk PDF’ini seç'} icon={FilePlus2} primary onPress={pick}/>
+      </>}
     </View>}
 
     {shown.length>0&&<View style={layout.coverGrid} onLayout={e=>setGridWidth(e.nativeEvent.layout.width)}>
-      {shown.map(b=>{
+      {pagedBooks.map(b=>{
         const workedBookSub=data.detailedTotals.find(t=>t.subject===b.subject&&(t.tag||'')===(b.tag||''))?.ms||0;
         const meta=subjectMeta(b.subject,dark);
         const TagIcon=meta.Icon;
@@ -2012,6 +2166,24 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
           </View>
         </View>;
       })}
+    </View>}
+
+    {shelfPageCount>1&&<View style={layout.pager} accessibilityRole="toolbar">
+      <Pressable accessibilityRole="button" accessibilityLabel="Önceki sayfa" disabled={shelfPageNow===0}
+        onPress={()=>{haptic.pick();setShelfPage(shelfPageNow-1);}}
+        style={({pressed})=>[layout.pagerBtn,shelfPageNow===0&&{opacity:0.35},pressed&&ts.pressed]}>
+        <ChevronLeft size={18} color={tc.plum}/>
+      </Pressable>
+      {Array.from({length:shelfPageCount},(_,i)=><Pressable key={i} accessibilityRole="button" accessibilityLabel={`Sayfa ${i+1}`} accessibilityState={{selected:i===shelfPageNow}}
+        onPress={()=>{if(i===shelfPageNow)return;haptic.pick();setShelfPage(i);}}
+        style={({pressed})=>[layout.pagerBtn,i===shelfPageNow&&layout.pagerBtnOn,pressed&&ts.pressed]}>
+        <Text style={[layout.pagerText,i===shelfPageNow&&{color:'#FFFFFF'}]}>{i+1}</Text>
+      </Pressable>)}
+      <Pressable accessibilityRole="button" accessibilityLabel="Sonraki sayfa" disabled={shelfPageNow>=shelfPageCount-1}
+        onPress={()=>{haptic.pick();setShelfPage(shelfPageNow+1);}}
+        style={({pressed})=>[layout.pagerBtn,shelfPageNow>=shelfPageCount-1&&{opacity:0.35},pressed&&ts.pressed]}>
+        <ChevronRight size={18} color={tc.plum}/>
+      </Pressable>
     </View>}
 
     </EntryMotion>
@@ -2057,7 +2229,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
     <View style={ts.hero}>
       <HeroArt/>
       <View ref={tourTargets.performance} collapsable={false} style={layout.heroSplit}>
-        <View style={{flex:1,gap:5,minWidth:150}}>
+        <View style={{flex:1,gap:5,minWidth:120,maxWidth:'100%'}}>
           <View style={ts.between}>
             <View style={ts.row}><View style={layout.heroIcon}><Clock3 size={16} color={tc.apricot}/></View><Text style={ts.heroTitle}>Bugünkü performans</Text></View>
             <View style={layout.streakPill}><Flame size={13} color="#291D35" fill="#F59E0B"/><Text style={layout.streakText}>{data.streak} gün seri</Text></View>
@@ -2125,13 +2297,16 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
             const remMs=Math.max(0,goalMs-item.ms);
             const meta=subjectMeta(item.subject,dark);
             const Icon=meta.Icon;
-            return <Pressable key={item.key} onPress={()=>openGoalForm(item.subject,item.tag)} style={({pressed})=>[layout.detailRow,wide&&layout.goalCardWrap,pressed&&ts.pressed]}>
+            return <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={`${item.subject==='+'?'+ Alanı':item.subject}${item.tag?' '+item.tag:''} kitaplığını aç`} onPress={()=>openDuriShelf({subject:item.subject,tag:item.tag})} style={({pressed})=>[layout.detailRow,wide&&layout.goalCardWrap,pressed&&ts.pressed]}>
               <View style={ts.between}>
                 <View style={[ts.row,{flex:1,minWidth:0,gap:6}]}>
                   <View style={[layout.tileIcon,{backgroundColor:meta.tint}]}><Icon size={15} color={meta.accent}/></View>
                   <Text numberOfLines={1} style={[ts.field,{flexShrink:1}]}>{item.subject==='+'?'+ Alanı':item.subject}</Text>
                   {!!item.tag&&<View style={[layout.tagChip,{backgroundColor:meta.tint,borderColor:meta.edge}]}><Text style={[layout.tagChipText,{color:meta.accent}]}>{item.tag}</Text></View>}
                 </View>
+                <Pressable accessibilityRole="button" accessibilityLabel="Hedefi düzenle" hitSlop={8} onPress={()=>openGoalForm(item.subject,item.tag)} style={{padding:4}}>
+                  <Edit3 size={14} color={tc.muted}/>
+                </Pressable>
                 {goalMs>0?<View style={[layout.statusChip,done&&layout.statusChipDone]}>
                   <Text style={[layout.statusText,done&&layout.statusTextDone]}>{done?'Tamam ✓':`%${pct}`}</Text>
                 </View>:item.weekGoalMin>0?<View style={[layout.statusChip,layout.statusChipDone]}><Text style={[layout.statusText,layout.statusTextDone]}>0 dk ✓</Text></View>:null}
@@ -2516,6 +2691,41 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
     <BookCoverCapture job={activeCoverJob} onCaptured={handleCoverCaptured} onFailed={handleCoverFailed}/>
 
     {/* BOOK OPTIONS MODAL (Rename, Edit Cover Page/Style, Move Category, Delete PDF) */}
+    <Modal visible={!!photoSetup} transparent animationType="fade" onRequestClose={cancelPhotoSetup}>
+      <View style={layout.modalBackdrop}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={cancelPhotoSetup} accessibilityElementsHidden/>
+        {photoSetup&&(()=>{
+          const editing=!photoSetup.step;
+          const coverBook={name:photoSetup.target==='nb'?(nbName||'Defter'):photoSetup.book.name,subject:'+',cover_style:photoStyleOf(photoSetup),cover_uri:photoSetup.uri,page:1};
+          const editorH=Math.max(260,Math.min(height-250,560));
+          return <View style={[layout.modalCard,{maxWidth:620}]}>
+            <Text accessibilityRole="header" style={ts.title}>{editing?'Fotoğrafı ayarla':'Ad kapakta görünsün mü?'}</Text>
+            {editing
+              ?<>
+                <CoverPhotoEditor height={editorH} transform={photoSetup.t} book={coverBook} onChange={t=>setPhotoSetup(p=>p&&({...p,t}))}/>
+                <Text style={[ts.meta,{textAlign:'center'}]}>İki parmakla büyüt, tek parmakla sürükle.</Text>
+                <View style={ts.row}>
+                  <Button title="Vazgeç" quiet onPress={cancelPhotoSetup}/>
+                  <Button title="Sıfırla" quiet onPress={()=>setPhotoSetup(p=>p&&({...p,t:{zoom:1,x:0,y:0}}))}/>
+                  <Button title="Bitti" icon={Check} primary onPress={()=>setPhotoSetup(p=>p&&({...p,step:'title'}))}/>
+                </View>
+              </>
+              :<>
+                <View style={{alignItems:'center'}}><BookCoverVisual book={coverBook} height={Math.min(260,editorH)}/></View>
+                <View style={[ts.between,{paddingVertical:4}]}>
+                  <Text style={ts.field}>{photoSetup.target==='nb'?'Defter adı görünsün':'Kitap adı görünsün'}</Text>
+                  <Switch trackColor={{true:tc.plumBright}} accessibilityLabel="Ad şeridini göster" value={photoSetup.title} onValueChange={v=>setPhotoSetup(p=>({...p,title:v}))}/>
+                </View>
+                <View style={ts.row}>
+                  <Button title="Geri" quiet onPress={()=>setPhotoSetup(p=>p&&({...p,step:null}))}/>
+                  <Button title={photoSetup.target==='nb'?'Kapağı kullan':'Kapağı kaydet'} icon={Check} primary onPress={savePhotoSetup}/>
+                </View>
+              </>}
+          </View>;
+        })()}
+      </View>
+    </Modal>
+
     <Modal visible={!!optBook} transparent animationType="fade" onRequestClose={()=>setOptBook(null)}>
       <KeyboardAvoidingView style={layout.modalBackdrop} behavior={Platform.OS==='ios'?'padding':undefined}>
         <Pressable style={StyleSheet.absoluteFill} onPress={()=>setOptBook(null)} accessibilityElementsHidden/>
@@ -2547,6 +2757,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
 
             <View style={{gap:8,paddingTop:4,borderTopWidth:1,borderColor:tc.line}}>
               <View style={ts.row}><Palette size={16} color={tc.plum}/><Text style={ts.field}>Kapağı düzenle</Text></View>
+              <Button title={plus.active?'Galeriden fotoğraf seç':'Galeriden fotoğraf seç · Plus'} icon={plus.active?FileIcon:Lock} quiet onPress={()=>pickBookPhoto(optBook)}/>
               <ScrollView horizontal style={{flexGrow:0}} showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
                 {COVER_THEMES.map(ct=>{
                   const active=(optBook.cover_style||'pdf')===ct.id;
@@ -2568,7 +2779,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
                 })}
               </ScrollView>
 
-              <View style={ts.between}>
+              {optBook.kind!=='notebook'&&<View style={ts.between}>
                 <View style={[ts.row,{gap:6}]}>
                   <Text style={ts.meta}>PDF sayfasından kapak:</Text>
                   <Pressable accessibilityRole="button" accessibilityLabel="Önceki kapak sayfası"
@@ -2590,7 +2801,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
                     haptic.tap();
                     setManualCoverJob({key:`man-${optBook.id}-${optCoverPage}-${Date.now()}`,bookId:optBook.id,page:optCoverPage,manual:true});
                   }}/>
-              </View>
+              </View>}
             </View>
 
             {optBook.subject==='+'&&<View style={[ts.between,{paddingTop:6,borderTopWidth:1,borderColor:tc.line}]}>
@@ -2692,6 +2903,39 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
     {showTour&&<DuriTourOverlay key={tourStop.id} step={tourStop} index={tour.index} targetRef={tourTargets[tourStop.id]}
       onTarget={openTourTarget} onNext={advanceTour} onBack={()=>setTour({...tour,index:tour.index-1})}
       onClose={()=>finishTour(tour.fromSettings)}/>}
+    {form==='notebook'&&<FloatingPanel key="notebook" title="Defter oluştur" onClose={closeForm} footer={null}>
+      <Text style={ts.meta}>Boş sayfalardan oluşan bir defter yapılır. Kitaplığına eklenir; kalemle yazar, çizer, sayaç tutarsın.</Text>
+      <Text style={ts.field}>Defter adı</Text>
+      <TextInput style={ts.input} accessibilityLabel="Defter adı" value={nbName} onChangeText={setNbName} maxLength={40} placeholder="Defter 1" placeholderTextColor={tc.muted}/>
+      <Text style={ts.field}>Sayfa şablonu</Text>
+      <View style={[ts.row,{flexWrap:'wrap',gap:10}]}>{NOTEBOOK_TEMPLATES.map(t=>{
+        const on=nbTemplate===t.id;
+        return <Pressable key={t.id} accessibilityRole="button" accessibilityState={{selected:on}} accessibilityLabel={t.label+' şablonu'} onPress={()=>{haptic.tap();setNbTemplate(t.id);}}
+          style={[{alignItems:'center',gap:6,padding:6,borderRadius:14,borderWidth:2,borderColor:on?tc.plumBright:'transparent'}]}>
+          <NotebookTemplatePreview template={t.id} width={64} height={84}/>
+          <Text style={[ts.meta,{fontWeight:on?'800':'600',color:on?tc.plum:tc.muted}]}>{t.label}</Text>
+        </Pressable>;})}</View>
+      <Text style={ts.field}>Kapak (ops.)</Text>
+      <View style={[ts.row,{flexWrap:'wrap',gap:10}]}>{[{id:'pdf',label:'Varsayılan'},...COVER_THEMES.filter(ct=>ct.id!=='pdf')].map(ct=>{
+        const on=nbCover.style===ct.id;
+        return <Pressable key={ct.id} accessibilityRole="button" accessibilityState={{selected:on}} accessibilityLabel={ct.label+' kapağı'} onPress={()=>{haptic.tap();setNbCover({style:ct.id,uri:''});}}
+          style={{alignItems:'center',gap:6,padding:4,borderRadius:14,borderWidth:2,borderColor:on?tc.plumBright:'transparent'}}>
+          <BookCoverVisual book={{name:nbName||'Defter',subject:'+',cover_style:ct.id,page:1}} height={92}/>
+          <Text style={[ts.meta,{fontWeight:on?'800':'600',color:on?tc.plum:tc.muted}]}>{ct.label}</Text>
+        </Pressable>;})}
+        <Pressable accessibilityRole="button" accessibilityLabel={plus.active?'Galeriden fotoğraf seç':'Galeriden fotoğraf seç, Plus özelliği'} onPress={pickNbPhoto}
+          style={{alignItems:'center',gap:6,padding:4,borderRadius:14,borderWidth:2,borderColor:String(nbCover.style).startsWith('photo')?tc.plumBright:'transparent'}}>
+          {String(nbCover.style).startsWith('photo')&&nbCover.uri
+            ?<BookCoverVisual book={{name:nbName||'Defter',subject:'+',cover_style:nbCover.style,cover_uri:nbCover.uri,page:1}} height={92}/>
+            :<View style={{width:65,height:92,borderRadius:12,borderWidth:1.5,borderStyle:'dashed',borderColor:tc.line,alignItems:'center',justifyContent:'center'}}>{plus.active?<FileIcon size={18} color={tc.muted}/>:<Lock size={18} color={tc.plum}/>}</View>}
+          <Text style={[ts.meta,{fontWeight:'800',color:tc.plum}]}>{plus.active?'Fotoğraf':'Fotoğraf · Plus'}</Text>
+        </Pressable>
+      </View>
+      <Text style={ts.field}>Sayfa sayısı</Text>
+      <View style={ts.row}>{NOTEBOOK_PAGE_COUNTS.map(n=><Button key={n} title={String(n)} selected={nbPages===n} onPress={()=>setNbPages(n)}/>)}</View>
+      <Button title={nbBusy?'Hazırlanıyor…':'Devam et'} icon={NotebookPen} primary disabled={nbBusy||!nbName.trim()} onPress={makeNotebook}/>
+    </FloatingPanel>}
+
     {form==='stuck'&&<FloatingPanel key="stuck" title="Takıldığım Sorular" onClose={closeForm} footer={null}>
       {questionList.length===0?<View style={{alignItems:'center',gap:10,paddingVertical:18}}>
         <View style={{width:56,height:56,borderRadius:20,backgroundColor:tc.lavender,alignItems:'center',justifyContent:'center'}}>
@@ -2744,7 +2988,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
               <View style={{paddingHorizontal:9,paddingVertical:3,borderRadius:10,backgroundColor:due?tc.plumBright:tc.lavender}}>
                 <Text style={{color:due?'#FFFFFF':tc.plum,fontSize:12,fontWeight:'900'}}>{reviewDueText(item.due)}</Text>
               </View>
-              <Text style={ts.meta}>{`Tekrar ${item.step+1} / ${REVIEW_STEPS_DAYS.length}`}</Text>
+              <Text style={ts.meta}>{item.oneoff?'Tek seferlik hatırlatma':`Tekrar ${item.step+1} / ${REVIEW_STEPS_DAYS.length}`}</Text>
             </View>
             <Text numberOfLines={2} style={ts.field}>{item.title||item.name}</Text>
             <Text numberOfLines={1} style={ts.meta}>{`${item.name} · Sayfa ${item.page}`}</Text>
@@ -2773,7 +3017,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
         <View style={{flex:1,gap:2}}><Text style={ts.field}>{title}</Text><Text style={ts.meta}>{description}</Text></View>
       </View>)}
     </FloatingPanel>}
-    {form&&form!=='plus-intro'&&form!=='stuck'&&form!=='reviews'&&form!=='exams'&&form!=='recap'&&form!=='room'&&<FloatingPanel key={form} title={form==='settings'?'Koçluk ayarları ve tema':form==='feedback'?'Geri bildirim':
+    {form&&form!=='plus-intro'&&form!=='notebook'&&form!=='stuck'&&form!=='reviews'&&form!=='exams'&&form!=='recap'&&form!=='room'&&<FloatingPanel key={form} title={form==='settings'?'Koçluk ayarları ve tema':form==='feedback'?'Geri bildirim':
       form==='plus'?'DersPDF Plus':form==='plus-theme'?'Temalarım':formTitle} revealBackground={form==='plus-theme'} bottom={form==='plus-theme'&&!wide}
       onClose={plusForm?closePlusForm:form==='feedback'?()=>{Keyboard.dismiss();setForm('settings');}:closeForm}
       footer={form==='settings'||form==='feedback'||plusForm?null:editorActions}>

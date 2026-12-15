@@ -2,8 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import { AccessibilityInfo, Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
 import { X } from 'lucide-react-native';
 import Svg,{Circle,Defs,Line,LinearGradient,Path,Rect,Stop} from 'react-native-svg';
-import { Button, DURI_NAME, EggText, LiquidGlass, Mascot, haptic, useScrollLock } from './ui';
-import { isEasterEgg } from './duri-dialogue';
+import { Button, DURI_NAME, LiquidGlass, Mascot, haptic, useScrollLock } from './ui';
 
 export function DuriSpeech({line,mood='cheer',subtitle,children,onDismiss}){
   const [visible,setVisible]=useState(false);
@@ -65,9 +64,8 @@ export function DuriSpeech({line,mood='cheer',subtitle,children,onDismiss}){
       <View style={{flex:1,minWidth:0}}>
         <Text style={styles.speaker}>{DURI_NAME}</Text>
         <View>
-          {isEasterEgg(line)?<EggText text={line} size={20}/>:<>
           <Text style={[styles.dialogue,{opacity:0}]} accessible={false} importantForAccessibility="no">{line||spoken}</Text>
-          <Text accessibilityLabel={line||spoken} style={[styles.dialogue,StyleSheet.absoluteFill]}>{spoken}</Text></>}
+          <Text accessibilityLabel={line||spoken} style={[styles.dialogue,StyleSheet.absoluteFill]}>{spoken}</Text>
         </View>
         {!!subtitle&&<Text style={styles.speaker}>{subtitle}</Text>}
         {children}

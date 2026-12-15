@@ -1,10 +1,10 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
-import { Alert, FlatList, Keyboard, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
-import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock3, Lock, Plus, Trash2, Trophy } from 'lucide-react-native';
+import { Alert, FlatList, Keyboard, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { ArrowRight, Check, ChevronDown, FileText, ChevronLeft, ChevronRight, ChevronUp, Clock3, Lock, Plus, Trash2, Trophy } from 'lucide-react-native';
 import { Button, haptic, useTheme } from './ui';
 import {
-  createExam, deleteExam, examSubjectStats, finishExam, getExam, listExams,
-  saveExamAnswers, saveExamKey, scoreExam, startExam
+  createExam, deleteExam, examSubjectStats, finishExam, getExam, listExams, nextExamName,
+  examKeyPage, saveExamAnswers, saveExamKey, scoreExam, setExamKeyPage, startExam
 } from './store';
 
 const CHOICES=['A','B','C','D','E'];
@@ -103,8 +103,26 @@ function buildInsight(result,spent){
     parts.push(`${result.wrong} yanlış netinden ${lost} götürdü. Emin olmadığın soruda boş bırakmak bazen daha kârlı.`);
   }
   if(total&&result.blank/total>0.25)parts.push(`Soruların %${Math.round(result.blank/total*100)}’ini boş bıraktın; vakit yetmediyse sıralamayı gözden geçir.`);
-  if(spent>0&&total)parts.push(`Soru başına ortalama ${Math.round(spent/1000/total)} sn harcadın.`);
+  // Sorular genelde sınav bitince işaretlenir; bu yüzden soru başına süre anlamsız. Dakika başına hız yazılır.
+  if(spent>=60000&&total){const perMin=Math.round(total/(spent/60000)*10)/10;parts.push(`Dakikada ortalama ${String(perMin).replace('.',',')} soru çözdün.`);}
   return parts.join(' ');
+}
+
+// Yanlış ve boş soruların listesi: işaretlenen şık ile doğru cevap yan yana.
+function QuestionReview({answerKey,answers}){
+  const {c:tc,s:ts}=useTheme();
+  const rows=(answerKey||[]).map((k,i)=>({n:i+1,s:k.s||'',correct:k.a||'',given:(answers||{})[i]||''}))
+    .filter(r=>r.correct&&r.given!==r.correct);
+  if(!rows.length)return <Text style={ts.meta}>Tüm işaretlediğin sorular doğru.</Text>;
+  return <View style={{gap:6}}>
+    <Text style={ts.field}>Hatalı ve boş sorular</Text>
+    <Text style={ts.meta}>{rows.map(r=>r.n).join(', ')}</Text>
+    {rows.map(r=><View key={r.n} style={{flexDirection:'row',alignItems:'center',gap:10,paddingVertical:6,paddingHorizontal:10,borderRadius:12,backgroundColor:tc.paper,borderWidth:1,borderColor:tc.line}}>
+      <Text style={[ts.field,{minWidth:52}]}>{`${r.n}.`}</Text>
+      <Text style={ts.meta}>{r.given?`İşaretlediğin: ${r.given}`:'Boş bıraktın'}</Text>
+      <Text style={[ts.meta,{marginLeft:'auto',color:tc.emeraldBright,fontWeight:'800'}]}>{`Doğru: ${r.correct}`}</Text>
+    </View>)}
+  </View>;
 }
 
 function ResultCard({result,spent=0}){
@@ -115,7 +133,7 @@ function ResultCard({result,spent=0}){
     <View style={{alignItems:'center',padding:16,borderRadius:22,backgroundColor:tc.plumBright,borderBottomWidth:5,borderBottomColor:tc.plumEdge,gap:2}}>
       <Text style={{color:'#FFFFFF',fontSize:13,fontWeight:'800'}}>NET</Text>
       <Text style={{color:'#FFFFFF',fontSize:44,fontWeight:'900',fontVariant:['tabular-nums']}}>{result.net}</Text>
-      <Text style={{color:'#FFFFFF',fontSize:13,fontWeight:'700'}}>{result.correct} doğru · {result.wrong} yanlış · {result.blank} boş</Text>
+      <Text style={{color:'#FFFFFF',fontSize:13,fontWeight:'700'}}>{result.correct} doğru · {result.wrong} yanlış · {result.blank} boş{result.unscored>0?` · ${result.unscored} anahtarsız`:''}</Text>
     </View>
     <View style={{gap:8}}>
       {insight&&<View style={{padding:12,borderRadius:16,backgroundColor:tc.lavender,gap:3}}>
@@ -144,31 +162,65 @@ function ResultCard({result,spent=0}){
 }
 
 // Bitmiş denemelerin özeti: ortalama, en iyi ve son denemelerin net eğilimi.
+
+// Plus: denemelerin doğru oranı trendi (ham net yerine yüzde; soru sayısı farklı olsa da karşılaştırılır).
+// Gerçekten puanlanmış sonuç: soru var ve hiçbir cevabın anahtarı eksik değil. Aksi halde %0 gibi yanıltıcı değerler çıkar.
+const isScored=r=>!!r&&(r.correct+r.wrong+r.blank)>0&&!(r.unscored>0);
+
 function ExamTrend({done}){
   const {c:tc,s:ts}=useTheme();
-  const ordered=[...done].sort((a,b)=>(a.finished||0)-(b.finished||0));
-  const nets=ordered.map(e=>e.result?.net||0);
-  const last=nets.slice(-6);
-  const avg=Math.round(nets.reduce((a,b)=>a+b,0)/nets.length*100)/100;
-  const best=Math.max(...nets);
-  const change=nets.length>1?Math.round((nets[nets.length-1]-nets[nets.length-2])*100)/100:null;
-  const lo=Math.min(0,...last),hi=Math.max(1,...last);
+  const rate=r=>{const t=r.correct+r.wrong+r.blank;return t?Math.round(r.correct/t*100):0;};
+  const ordered=[...done].filter(e=>isScored(e.result)).sort((a,b)=>(a.finished||0)-(b.finished||0));
+  if(!ordered.length)return null;
+  const pcts=ordered.map(e=>rate(e.result));
+  const last=pcts.slice(-6);
+  const avg=Math.round(pcts.reduce((a,b)=>a+b,0)/pcts.length);
+  const best=Math.max(...pcts);
+  const change=pcts.length>1?pcts[pcts.length-1]-pcts[pcts.length-2]:null;
   return <View style={[ts.card,{gap:10}]}>
     <View style={ts.between}>
-      <Text style={ts.field}>Net gidişatın</Text>
-      {change!==null&&<Text style={[ts.meta,{fontWeight:'800',color:change>=0?tc.emerald:tc.rose}]}>{change>=0?'+':''}{change} son denemede</Text>}
+      <Text style={ts.field}>Doğru oranı gidişatın</Text>
+      {change!==null&&<Text style={[ts.meta,{fontWeight:'800',color:change>=0?tc.emerald:tc.rose}]}>{change>=0?'+':''}{change} puan son denemede</Text>}
     </View>
     <View style={{flexDirection:'row',alignItems:'flex-end',gap:6,height:64}}>
-      {last.map((n,i)=><View key={i} style={{flex:1,alignItems:'center',justifyContent:'flex-end',gap:3}}>
-        <Text style={[ts.meta,{fontSize:10,fontVariant:['tabular-nums']}]}>{n}</Text>
-        <View style={{width:'100%',height:Math.max(4,Math.round(((n-lo)/(hi-lo))*40)),borderRadius:6,backgroundColor:i===last.length-1?tc.plumBright:tc.badgeTrack}}/>
+      {last.map((p,i)=><View key={i} style={{flex:1,alignItems:'center',justifyContent:'flex-end',gap:3}}>
+        <Text style={[ts.meta,{fontSize:10,fontVariant:['tabular-nums']}]}>%{p}</Text>
+        <View style={{width:'100%',height:Math.max(4,Math.round(p*0.4)),borderRadius:6,backgroundColor:i===last.length-1?tc.plumBright:tc.badgeTrack}}/>
       </View>)}
     </View>
     <View style={ts.between}>
       <Text style={ts.meta}>{done.length} deneme</Text>
-      <Text style={ts.meta}>Ortalama {avg} net</Text>
-      <Text style={ts.meta}>En iyi {best} net</Text>
+      <Text style={ts.meta}>Ortalama %{avg}</Text>
+      <Text style={ts.meta}>En iyi %{best}</Text>
     </View>
+  </View>;
+}
+
+// Plus: yalnızca son denemenin sonucu. Soru sayısı denemeden denemeye değiştiği için ham net yerine
+// doğru oranı kullanılır; önceki denemeyle fark yüzde puan olarak verilir.
+function LastExamCard({done}){
+  const {c:tc,s:ts}=useTheme();
+  const ordered=[...done].filter(e=>isScored(e.result)).sort((a,b)=>(a.finished||0)-(b.finished||0));
+  if(!ordered.length)return null;
+  const rate=r=>{const t=r.correct+r.wrong+r.blank;return t?Math.round(r.correct/t*100):0;};
+  const last=ordered[ordered.length-1].result;
+  const lastTotal=last.correct+last.wrong+last.blank;
+  const pct=rate(last);
+  const prev=ordered.length>1?ordered[ordered.length-2].result:null;
+  const diff=prev?pct-rate(prev):null;
+  return <View style={[ts.card,{gap:10}]}>
+    <View style={ts.between}>
+      <Text style={ts.field}>Son deneme</Text>
+      {diff!==null&&<Text style={[ts.meta,{fontWeight:'800',color:diff>=0?tc.emerald:tc.rose}]}>{diff>=0?'+':''}{diff} puan · önceki denemeye göre</Text>}
+    </View>
+    <View style={{flexDirection:'row',alignItems:'flex-end',gap:10}}>
+      <Text style={[ts.field,{fontSize:34,fontVariant:['tabular-nums']}]}>%{pct}</Text>
+      <Text style={[ts.meta,{paddingBottom:6}]}>doğru · {last.correct}/{lastTotal} soru (boşlar dahil)</Text>
+    </View>
+    <View style={{height:10,borderRadius:5,overflow:'hidden',backgroundColor:tc.badgeTrack}}>
+      <View style={{width:`${pct}%`,height:10,backgroundColor:tc.emeraldBright}}/>
+    </View>
+    <Text style={ts.meta}>{last.correct} doğru · {last.wrong} yanlış · {last.blank} boş · net {last.net}</Text>
   </View>;
 }
 
@@ -193,8 +245,19 @@ function ExamClock({exam,compact,count,total,onExpire}){
   </View>;
 }
 
-export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',bookSubject='',embedded=false,maxListHeight=ROW_H*5,onMode,resultsOnly=false}){
+// Cevap anahtarı PDF'te bir sayfadaysa: düğmeye basınca okuyucuda sayfayı gezip seçersin.
+// Kontrol sırasında (canChange=false) sayfa zaten seçiliyse yalnızca "Sayfaya git" gösterilir; yeniden seçtirilmez.
+function KeyPageField({page,onPick,onGo,canChange=true}){
+  if(page&&!canChange)return <Button title={`Anahtar sayfasına git · Sayfa ${page}`} icon={FileText} primary onPress={onGo}/>;
+  return <View style={{gap:8}}>
+    <Button title={page?`Cevap anahtarı: Sayfa ${page} · Değiştir`:'Cevap anahtarı sayfasını seç'} icon={FileText} onPress={onPick}/>
+    {!!page&&!!onGo&&<Button title="Anahtar sayfasına git" quiet onPress={onGo}/>}
+  </View>;
+}
+
+export function ExamPanel({plus,onNeedPlus,onGoPage,onPickKeyPage,bookId='',bookTitle='',bookSubject='',bookTag='',embedded=false,maxListHeight=ROW_H*5,onMode,resultsOnly=false}){
   const {c:tc,s:ts}=useTheme();
+  const {height:winHeight}=useWindowDimensions();
   // Bu PDF'te devam eden bir deneme varsa ilk çizimden itibaren doğrudan optik formda başla (liste hiç görünmesin).
   const [initialRun]=useState(()=>bookId?listExams().find(e=>e.book_id===bookId&&e.status==='running')||null:null);
   const [view,setView]=useState(initialRun?'run':'list'); // list | create | run | key | result
@@ -205,11 +268,15 @@ export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',bookSubject=''
   const refresh=()=>setExams(listExams().filter(e=>!bookId||e.book_id===bookId));
 
   // Oluşturma formu
-  const [name,setName]=useState(bookTitle);
+  const [name,setName]=useState(()=>nextExamName());
   const [timed,setTimed]=useState(true);
   const [minutes,setMinutes]=useState('40');
   // Kitabın dersi biliniyorsa (+ Alanı değilse) Ders alanı hazır gelir.
   const defaultSubject=bookSubject&&bookSubject!=='+'?bookSubject:'';
+  const defaultTag=defaultSubject?(bookTag||'').trim():'';
+  const [examTag,setExamTag]=useState(defaultTag);
+  const [keyPage,setKeyPage]=useState('');
+  const [newKeyPage,setNewKeyPage]=useState('');
   const [sections,setSections]=useState([{subject:defaultSubject,count:''}]);
 
   const finishing=useRef(false);
@@ -247,14 +314,18 @@ export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',bookSubject=''
     for(const sec of sections){
       const n=Number(sec.count);
       if(!sec.subject.trim()||!n)continue;
-      for(let i=0;i<Math.min(n,200);i++)key.push({a:'',s:sec.subject.trim()});
+      // Denemenin alt kategorisi (tek değer) varsa ders etiketine eklenir: "Matematik › TYT".
+      const label=examTag.trim()?`${sec.subject.trim()} › ${examTag.trim()}`:sec.subject.trim();
+      for(let i=0;i<Math.min(n,200);i++)key.push({a:'',s:label});
     }
     if(!name.trim()){Alert.alert('Ad gerekli','Denemeye bir ad ver.');return;}
     if(timed&&(!mins||mins<1)){Alert.alert('Süre geçersiz','En az 1 dakika gir ya da süresiz seç.');return;}
     if(!key.length){Alert.alert('Soru yok','En az bir ders ve soru sayısı ekle.');return;}
     Keyboard.dismiss();haptic.success();
     const id=createExam({name:name.trim(),minutes:timed?mins:0,key,bookId});
-    setName(bookTitle);setSections([{subject:defaultSubject,count:''}]);
+    if(newKeyPage)setExamKeyPage(id,newKeyPage);
+    setNewKeyPage('');
+    setName(nextExamName());setExamTag(defaultTag);setSections([{subject:defaultSubject,count:''}]);
     refresh();
     open(getExam(id));
   }
@@ -282,6 +353,22 @@ export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',bookSubject=''
     saveExamAnswers(exam.id,answers);
     const fresh=getExam(exam.id);
     setCurrent(fresh);setKeyRows(fresh.key.map(k=>k.a||''));setView('key');
+    // Kayıtlı anahtar sayfası varsa okuyucu doğrudan oraya gider.
+    const saved=examKeyPage(fresh.id);
+    setKeyPage(saved?String(saved):'');
+    if(saved&&onGoPage)onGoPage(Number(saved));
+  }
+  function changeKeyPage(v){
+    setKeyPage(v);
+    if(current)setExamKeyPage(current.id,v);
+  }
+  // Okuyucuda sayfayı seçtirir (panel gizlenir, seçince geri gelir).
+  function pickKeyPageInReader(done){
+    if(onPickKeyPage)onPickKeyPage(p=>done(String(p)));
+  }
+  function goKeyPage(){
+    const n=Number(keyPage);
+    if(n>0&&onGoPage)onGoPage(n);
   }
   function pickKey(i,v){
     const next=[...keyRows];next[i]=v;setKeyRows(next);
@@ -296,7 +383,7 @@ export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',bookSubject=''
       refresh();setCurrent(done);setView('result');haptic.success();
     };
     if(missing){
-      Alert.alert('Anahtar eksik',`${missing} sorunun doğru cevabı girilmedi. Bu sorular boş sayılmaz, yanlış da sayılmaz ama net hesabına girmez. Yine de puanla?`,
+      Alert.alert('Anahtar eksik',`${missing} sorunun doğru cevabı girilmedi. Bunları işaretlediysen doğru/yanlış sayılamaz, net hesabına girmez; boş bıraktıysan boş sayılır. Yine de puanla?`,
         [{text:'Vazgeç',style:'cancel'},{text:'Puanla',onPress:run}]);
     }else run();
   }
@@ -321,6 +408,13 @@ export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',bookSubject=''
         value={minutes} onChangeText={v=>setMinutes(v.replace(/\D/g,''))}/>
       <Text style={ts.meta}>dakika</Text>
     </View>}
+    <Text style={ts.field}>Alt kategori (ops.)</Text>
+    <TextInput style={ts.input} accessibilityLabel="Alt kategori" placeholder="örn. TYT, Problemler" placeholderTextColor={tc.muted}
+      value={examTag} onChangeText={setExamTag} maxLength={24}/>
+    {!!bookId&&!!onPickKeyPage&&<>
+      <Text style={ts.field}>Cevap anahtarı sayfası (ops.)</Text>
+      <KeyPageField page={newKeyPage} onPick={()=>pickKeyPageInReader(setNewKeyPage)} onGo={()=>{const n=Number(newKeyPage);if(n>0&&onGoPage)onGoPage(n);}}/>
+    </>}
     <Text style={ts.field}>Dersler ve soru sayıları</Text>
     {sections.map((sec,i)=><View key={i} style={ts.row}>
       <TextInput style={[ts.input,{flex:1,minWidth:130}]} accessibilityLabel="Ders adı" placeholder="Ders" placeholderTextColor={tc.muted}
@@ -349,6 +443,7 @@ export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',bookSubject=''
 
   if(dock&&view==='key'&&current)return <View style={{gap:8}}>
     <Text style={[ts.field,{textAlign:'center'}]}>Doğru cevaplar</Text>
+    {!!bookId&&!!onPickKeyPage&&<KeyPageField page={keyPage} canChange={false} onPick={()=>pickKeyPageInReader(changeKeyPage)} onGo={goKeyPage}/>}
     <SubjectSheet compact rows={rows} values={keyRows} onPick={pickKey} embedded subjects={subjects} active={subIdx} onActive={setSubIdx} maxListHeight={maxListHeight}/>
     <Button title="Puanla" icon={Trophy} primary onPress={score}/>
   </View>;
@@ -369,6 +464,7 @@ export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',bookSubject=''
   if(view==='key'&&current)return <Frame embedded={embedded} scroll={false}>
     <Text style={ts.title}>Cevap anahtarı</Text>
     <Text style={ts.meta}>Kitapçıktaki doğru cevapları işaretle. Her dokunuş kaydedilir.</Text>
+    {!!bookId&&!!onPickKeyPage&&<KeyPageField page={keyPage} canChange={false} onPick={()=>pickKeyPageInReader(changeKeyPage)} onGo={goKeyPage}/>}
     <SubjectSheet rows={rows} values={keyRows} onPick={pickKey} embedded={embedded} subjects={subjects} active={subIdx} onActive={setSubIdx} maxListHeight={maxListHeight}/>
     <Button title="Puanla" icon={Trophy} primary onPress={score}/>
   </Frame>;
@@ -378,15 +474,18 @@ export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',bookSubject=''
     <Text style={ts.title}>{current.name}</Text>
     <ResultCard result={current.result} spent={current.spent||0}/>
     <Text style={ts.meta}>Süre: {formatClock((current.spent||0)/1000)}{current.minutes?` / ${current.minutes} dk`:''}</Text>
+    <QuestionReview answerKey={current.key} answers={current.answers}/>
   </Frame>;
 
   // Liste
   const ListBox=embedded?View:ScrollView;
   const done=exams.filter(e=>e.status==='done');
   const shown=resultsOnly?done:exams;
-  return <View style={{gap:12}}>
+  // Gömülü panelde liste kaydırılabilir ve ekran yüksekliğine sığar; alt kenardan taşmaz.
+  return <Frame embedded={embedded} scroll={true} maxHeight={Math.round(winHeight*0.6)}>
     {!resultsOnly&&<Button title="Yeni deneme" icon={Plus} primary onPress={()=>setView('create')}/>}
-    {done.length>0&&<ExamTrend done={done}/>}
+    {done.length>0&&plus&&<LastExamCard done={done}/>}
+    {done.length>0&&plus&&<ExamTrend done={done}/>}
     {resultsOnly&&shown.length===0&&<View style={{alignItems:'center',gap:10,paddingVertical:14}}>
       <View style={{width:56,height:56,borderRadius:20,backgroundColor:tc.lavender,alignItems:'center',justifyContent:'center'}}><Trophy size={26} color={tc.plum}/></View>
       <Text style={[ts.field,{textAlign:'center'}]}>Henüz sonuç yok</Text>
@@ -401,7 +500,7 @@ export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',bookSubject=''
       {shown.map(e=><Pressable key={e.id} accessibilityRole="button" onPress={()=>open(e)} onLongPress={()=>remove(e)}
         style={({pressed})=>[{flexDirection:'row',alignItems:'center',gap:12,padding:12,borderRadius:20,backgroundColor:tc.paper,borderWidth:1.5,borderColor:tc.line,borderBottomWidth:5,borderBottomColor:tc.edge},pressed&&ts.pressed]}>
         <View style={{width:44,height:44,borderRadius:15,backgroundColor:e.status==='done'?tc.emeraldBright:tc.lavender,alignItems:'center',justifyContent:'center'}}>
-          {e.status==='done'?<Text style={{color:'#FFFFFF',fontWeight:'900'}}>{e.result?.net}</Text>:<Clock3 size={20} color={tc.plum}/>}
+          {e.status==='done'?<Text style={{color:'#FFFFFF',fontWeight:'900'}}>{isScored(e.result)?e.result.net:'—'}</Text>:<Clock3 size={20} color={tc.plum}/>}
         </View>
         <View style={{flex:1,minWidth:0,gap:2}}>
           <Text numberOfLines={1} style={ts.field}>{e.name}</Text>
@@ -417,6 +516,7 @@ export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',bookSubject=''
         const pct=Math.round(sub.correct/n*100);
         return <View key={sub.subject} style={{gap:5}}>
           <View style={ts.between}><Text style={ts.bodyText}>{sub.subject}</Text><Text style={ts.meta}>%{pct} doğru · {sub.exams} deneme</Text></View>
+          <Text style={ts.meta}>{sub.correct} doğru · {sub.wrong} yanlış · {sub.blank} boş</Text>
           <View style={{height:10,borderRadius:5,overflow:'hidden',backgroundColor:tc.badgeTrack}}><View style={{width:`${pct}%`,height:10,backgroundColor:tc.emeraldBright}}/></View>
         </View>;
       })}
@@ -425,5 +525,5 @@ export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',bookSubject=''
       <View style={{flex:1}}><Text style={ts.field}>Ders bazlı istatistik</Text><Text style={ts.meta}>Hangi derste güçlendiğini DersPDF Plus ile gör.</Text></View>
     </Pressable>)}
     {exams.length>0&&<Text style={ts.meta}>Silmek için bir denemeye uzun bas.</Text>}
-  </View>;
+  </Frame>;
 }

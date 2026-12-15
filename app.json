@@ -42,7 +42,13 @@
         }
       ],
       "expo-secure-store",
-      "expo-notifications"
+      "expo-notifications",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Kapak için galerinden fotoğraf seçmen gerekiyor."
+        }
+      ]
     ],
     "extra": {
       "derspdfAds": {

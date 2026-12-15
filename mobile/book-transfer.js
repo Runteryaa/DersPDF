@@ -10,7 +10,7 @@ function size(bytes){
   return (bytes/1048576).toLocaleString('tr-TR',{maximumFractionDigits:1})+' MB';
 }
 
-export function TransferProgress({received=0,total=0,phase,upload=false}){
+export function TransferProgress({received=0,total=0,phase,upload=false,label:customLabel}){
   const {c,s}=useTheme();
   const progress=useRef(new Animated.Value(0)).current;
   const percent=total?Math.min(100,Math.floor(received*100/total)):0;
@@ -19,8 +19,8 @@ export function TransferProgress({received=0,total=0,phase,upload=false}){
     animation.start();
     return ()=>animation.stop();
   },[percent,progress]);
-  const label=upload?'Kitap yükleniyor':phase==='retry'?'Yeniden bağlanılıyor':
-    phase==='connecting'?'Kitaba bağlanılıyor':percent===100?'Dosya kontrol ediliyor':'Kitap indiriliyor';
+  const label=customLabel||(upload?'Kitap yükleniyor':phase==='retry'?'Yeniden bağlanılıyor':
+    phase==='connecting'?'Kitaba bağlanılıyor':percent===100?'Dosya kontrol ediliyor':'Kitap indiriliyor');
   return <View accessibilityRole="progressbar" accessibilityLabel={label}
     accessibilityValue={total?{min:0,max:100,now:percent}:undefined} style={{gap:10}}>
     <View style={{flexDirection:'row',alignItems:'center',gap:10}}>

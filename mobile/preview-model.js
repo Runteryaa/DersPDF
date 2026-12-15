@@ -136,7 +136,7 @@ function asciiSafe(str = '') {
   return String(str).replace(/[ğĞşŞıİöÖüÜçÇ]/g, ch => map[ch] || ch).replace(/[^\x20-\x7E\n]/g, '?');
 }
 
-export async function exportAnnotatedPdf(doc, storeData, rotations, { StandardFonts, degrees, rgb }) {
+export async function exportAnnotatedPdf(doc, storeData, rotations, { StandardFonts, degrees, rgb, onProgress }) {
   const norm = normalizeAnnotations(storeData);
   const pages = doc.getPages();
   const toRgb = hex => {
@@ -153,7 +153,11 @@ export async function exportAnnotatedPdf(doc, storeData, rotations, { StandardFo
     return fontSans || (fontSans = await doc.embedFont(StandardFonts.Helvetica));
   };
 
-  for (const [pageKey, items] of Object.entries(norm.pages)) {
+  const annotatedEntries = Object.entries(norm.pages);
+  for (let idx = 0; idx < annotatedEntries.length; idx++) {
+    // Her çizimli sayfadan önce ilerleme bildirilir (idx sayfa tamamlandı, toplam annotatedEntries.length).
+    onProgress?.(idx, annotatedEntries.length);
+    const [pageKey, items] = annotatedEntries[idx];
     const p = pages[Number(pageKey) - 1];
     if (!p || !Array.isArray(items)) continue;
     for (const item of items) {
