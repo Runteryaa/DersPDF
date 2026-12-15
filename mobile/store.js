@@ -30,6 +30,7 @@ ensureColumn('books', 'categorized', 'INTEGER DEFAULT 1');
 ensureColumn('sessions', 'book_id', "TEXT DEFAULT ''");
 ensureColumn('questions', 'solved_at', 'INTEGER DEFAULT 0');
 ensureColumn('questions', 'reason', "TEXT DEFAULT ''");
+ensureColumn('questions', 'zoom', 'REAL');
 ensureColumn('exam_papers', 'book_id', "TEXT DEFAULT ''");
 ensureColumn('books', 'rotations', "TEXT DEFAULT '{}'");
 ensureColumn('books', 'cover_uri', "TEXT DEFAULT ''");
@@ -297,9 +298,9 @@ export function renameBook(id, nextName) {
 
 // Takıldığım sorular: çizimlerden ayrı tutulur, PDF dışa aktarımına girmez.
 // nx/ny: sayfa görünüm kutusuna göre 0–1 arası konum.
-export function addQuestion(bookId, page, nx, ny) {
+export function addQuestion(bookId, page, nx, ny, zoom = null) {
   const id = 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-  db.runSync('INSERT INTO questions (id,book_id,page,nx,ny,created,solved) VALUES (?,?,?,?,?,?,0)', id, bookId, page, nx, ny, Date.now());
+  db.runSync('INSERT INTO questions (id,book_id,page,nx,ny,created,solved,zoom) VALUES (?,?,?,?,?,?,0,?)', id, bookId, page, nx, ny, Date.now(), typeof zoom === 'number' ? zoom : null);
   return id;
 }
 
@@ -307,7 +308,7 @@ export function openQuestions(bookId = null) {
   const scope = bookId ? 'AND q.book_id=?' : '';
   const args = bookId ? [bookId] : [];
   return db.getAllSync(
-    `SELECT q.id, q.book_id AS bookId, q.page, q.nx, q.ny, q.created, b.name, b.subject, COALESCE(b.tag,'') AS tag, b.counts
+    `SELECT q.id, q.book_id AS bookId, q.page, q.nx, q.ny, q.zoom, q.created, b.name, b.subject, COALESCE(b.tag,'') AS tag, b.counts
      FROM questions q JOIN books b ON b.id = q.book_id
      WHERE q.solved=0 ${scope} ORDER BY b.name COLLATE NOCASE, q.page, q.created`, ...args
   );

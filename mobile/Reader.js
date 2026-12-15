@@ -31,7 +31,7 @@ import { READER_TOUR_SETTING, READER_TOUR_VERSION, ReaderTourOffer, ReaderTourOv
 import {
   ArrowLeft, ArrowUpRight, Bell, Bluetooth, Check, ChevronDown, ChevronLeft, ChevronRight,
   Circle, Clipboard, Columns2, Copy, Eraser, File as FileIcon, FileWarning, Highlighter,
-  Compass, Grip, Hand, HelpCircle, LayoutGrid, Minus, MousePointer, Move, Palette, PanelLeft, Pause, PenLine, PenTool, Pin, Play, QrCode, Trophy, Redo2,
+  Compass, Grip, Hand, HelpCircle, LayoutGrid, Lasso, Minus, MousePointer, Move, Palette, PanelLeft, Pause, PenLine, PenTool, Pin, Play, QrCode, Trophy, Redo2,
   RotateCcw, RotateCw, Bookmark, Save, Scan, Share2, Shapes, SlidersHorizontal,
   Square, Strikethrough, Timer, Trash2, Type, Underline, Undo2, Wand2,
   X, ZoomIn, ZoomOut, Crop, NotebookPen, Repeat, Moon, Sun, History
@@ -733,8 +733,17 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   useEffect(()=>{
     if(!questionFocus||!pdfSession.current)return;
     const item=questionFocus.list[questionFocus.index];
-    if(item&&item.bookId===book.id)command({type:'page',page:item.page});
+    if(item&&item.bookId===book.id){
+      const focusZoom=markZoom(item);
+      if(focusZoom!==null){zoomRef.current=focusZoom;setZoom(focusZoom);}
+      command({type:'focusMark',page:item.page,nx:item.nx,ny:item.ny,...(focusZoom!==null?{zoom:focusZoom}:{})});
+    }
   },[questionFocus?.list,questionFocus?.index]);
+
+  // Takıldım sorusunun kaydedilen zoomu (yoksa null: mevcut zoom korunur).
+  function markZoom(item){
+    return item&&typeof item.zoom==='number'?Math.max(0.5,Math.min(4,item.zoom)):null;
+  }
 
   function stepQuestion(delta){
     if(!questionFocus)return;
@@ -898,7 +907,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   },[running]);
 
   function selectTool(nextTool,nextFinger=fingerDraw){
-    if(nextTool&&nextTool!=='pan'&&nextTool!=='select')prevDrawToolRef.current=nextTool;
+    if(nextTool&&nextTool!=='pan'&&nextTool!=='select'&&nextTool!=='lasso')prevDrawToolRef.current=nextTool;
     setActiveTool(nextTool);
     setOpenDropdown(null);
     setTextSel(null);
@@ -1028,7 +1037,11 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
       const focus=questionFocusRef.current;
       const target=focus?.list[focus.index];
       const start=pageRef.current||(target?.bookId===book.id?target.page:base.page);
-      command({...base,session:m.session,lite:settingsRef.current?.readerLite||0,page:start,annotations:annotationsRef.current,rotations:rotationsRef.current,
+      // Takıldım sorusu açılırken o soruyu işaretlediğin yakınlık ve konum korunur.
+      const focusZoom=target?.bookId===book.id?markZoom(target):null;
+      if(focusZoom!==null){zoomRef.current=focusZoom;setZoom(focusZoom);}
+      const focusMarkNow=target?.bookId===book.id?{page:target.page,nx:target.nx,ny:target.ny}:null;
+      command({...base,session:m.session,lite:settingsRef.current?.readerLite||0,page:start,...(focusZoom!==null?{zoom:focusZoom}:{}),focus:focusMarkNow,annotations:annotationsRef.current,rotations:rotationsRef.current,
         questions:openQuestions(book.id).map(q=>({id:q.id,page:q.page,nx:q.nx,ny:q.ny}))});
       command({type:'props',props:toolProps});
       command({type:'penPan',enabled:penPanOn});
@@ -1058,7 +1071,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     if(m.type==='questionTap'){wakeQuestionFab();setPendingSolve({id:m.id,page:m.page});}
     if(m.type==='scroll')wakeQuestionFab();
     if(m.type==='stuck'){
-      addQuestion(book.id,m.page,m.nx,m.ny);
+      addQuestion(book.id,m.page,m.nx,m.ny,typeof m.zoom==='number'?m.zoom:null);
       logDuriEvent('question_marked',{});
       command({type:'questions',list:openQuestions(book.id).map(q=>({id:q.id,page:q.page,nx:q.nx,ny:q.ny}))});
       selectTool('select');
@@ -1080,7 +1093,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     }
     if(m.type==='rotations'){rotationsRef.current=m.rotations||{};saveRotations(book.id,rotationsRef.current);}
     if(m.type==='zoom'&&typeof m.zoom==='number'){zoomRef.current=m.zoom;setZoom(m.zoom);}
-    if(m.type==='selection')setSelectedInfo({page:m.page||0,item:m.item||null});
+    if(m.type==='selection')setSelectedInfo({page:m.page||0,item:m.item||null,group:m.group||null});
     if(m.type==='textSelected')setTextSel({page:m.page,text:m.text,rects:m.rects});
     if(m.type==='sketchCandidate')setSketchCandidate({page:m.page,id:m.id,candidate:m.candidate});
     if(m.type==='editItem'){
@@ -1189,7 +1202,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   }
 
   const isShapeActive=['rect','circle','arrow','line','freeform'].includes(activeTool);
-  const placementHint=activeTool==='crop'&&!cropInfo?'Paylaşmak istediğin bölgeyi parmağınla sürükleyerek seç.':activeTool==='stuck'?'Takıldığın soruya dokun. Yalnızca bu yer kaydedilir.':activeTool==='textbox'?'Metin kutusunun yerini seçmek için sayfaya dokun.':activeTool==='note'?'Notu bırakmak istediğin yere dokun.':isShapeActive?'Boyutunu çizmek için sürükle. Hazır boyut için sayfaya dokun.':null;
+  const placementHint=activeTool==='crop'&&!cropInfo?'Paylaşmak istediğin bölgeyi parmağınla sürükleyerek seç.':activeTool==='stuck'?'Takıldığın soruya dokun. Yalnızca bu yer kaydedilir.':activeTool==='textbox'?'Metin kutusunun yerini seçmek için sayfaya dokun.':activeTool==='note'?'Notu bırakmak istediğin yere dokun.':activeTool==='lasso'?'Birlikte seçmek istediğin çizim ve yazıların etrafını parmağınla ya da kalemle daire gibi çiz.':isShapeActive?'Boyutunu çizmek için sürükle. Hazır boyut için sayfaya dokun.':null;
   const isTextMarkActive=['text-highlight','underline','strikethrough'].includes(activeTool);
   const isHighlighter=activeTool==='highlighter'||activeTool==='text-highlight';
   const ActiveShapeIcon=activeTool==='circle'?Circle:activeTool==='arrow'?ArrowUpRight:activeTool==='line'?Minus:activeTool==='freeform'?Shapes:Square;
@@ -1397,7 +1410,8 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
             [ActiveShapeIcon,'Şekiller','Kutu, daire, çizgi veya ok',isShapeActive,()=>setOpenDropdown('shapes'),'shapes'],
           ]],
           ['Seç',[
-            [MousePointer,'Öğe seç','Çizimlerini taşı veya düzenle',activeTool==='select',()=>selectTool('select')],
+            [MousePointer,'Öğe seç','Kalemle tek öğeyi seç, taşı veya düzenle. Parmak sayfayı kaydırır',activeTool==='select',()=>selectTool('select')],
+            [Lasso,'Lasso ile seç','Çizim ve yazıların etrafını daire gibi çevir, hepsini birlikte taşı',activeTool==='lasso',()=>selectTool('lasso')],
             [Crop,'Kırp','Bir bölgeyi seç, çizimli veya temiz paylaş',activeTool==='crop',()=>selectTool('crop')],
           ]],
           ['Çalış',[
@@ -1810,7 +1824,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     </View>}
 
     {/* Saved / mode switch / study alarm and selection banners */}
-    {!sharing&&(alarmReached||savedToast||questionToast||!!infoToast||modeToast||sketchCandidate||textSel||selectedInfo.item||placementHint)&&<View pointerEvents="box-none" style={[r.bannerHost,{bottom:insets.bottom+58,left:insets.left+12,right:insets.right+12}]}>
+    {!sharing&&(alarmReached||savedToast||questionToast||!!infoToast||modeToast||sketchCandidate||textSel||selectedInfo.item||selectedInfo.group||placementHint)&&<View pointerEvents="box-none" style={[r.bannerHost,{bottom:insets.bottom+58,left:insets.left+12,right:insets.right+12}]}>
       {savedToast&&<LiquidGlass pointerEvents="none" style={r.toastPill}><Check size={15} color={c.apricot}/><Text style={r.bannerTitle}>Tüm değişiklikler kaydedildi</Text></LiquidGlass>}
       {!!infoToast&&<LiquidGlass pointerEvents="none" style={r.toastPill}><Text style={r.bannerTitle}>{infoToast}</Text></LiquidGlass>}
       {questionToast&&<LiquidGlass pointerEvents="none" style={r.toastPill}><HelpCircle size={15} color={c.apricot}/><Text style={r.bannerTitle}>Takıldım işaretlendi</Text></LiquidGlass>}
@@ -1856,17 +1870,17 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
         </View>
       </LiquidGlass>}
 
-      {selectedInfo.item&&<LiquidGlass style={r.smartBanner}>
-        <Text style={[r.bannerTitle,{marginRight:6}]}>Seçili öğe</Text>
+      {(selectedInfo.item||selectedInfo.group)&&<LiquidGlass style={r.smartBanner}>
+        <Text style={[r.bannerTitle,{marginRight:6}]}>{selectedInfo.item?'Seçili öğe':(selectedInfo.group?.count||0)+' öğe seçili'}</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.row}>
-          {(selectedInfo.item.type==='textbox'||selectedInfo.item.type==='note')&&<Pressable onPress={()=>{
+          {selectedInfo.item&&(selectedInfo.item.type==='textbox'||selectedInfo.item.type==='note')&&<Pressable onPress={()=>{
             if(selectedInfo.item.type==='textbox')setEditingText({page:selectedInfo.page,item:selectedInfo.item,isNew:false});
             else setEditingNote({page:selectedInfo.page,item:selectedInfo.item,isNew:false});
           }} style={r.bannerCta}><Text style={r.bannerCtaText}>Düzenle</Text></Pressable>}
           <Pressable onPress={()=>{command({type:'copySelected'});setHasClipboard(true);}} style={r.bannerGhost}><Copy size={13} color="#FAF5FF"/><Text style={r.bannerGhostText}>Kopyala</Text></Pressable>
           <Pressable onPress={()=>command({type:'duplicateSelected'})} style={r.bannerGhost}><Text style={r.bannerGhostText}>Çoğalt</Text></Pressable>
           {hasClipboard&&<Pressable onPress={()=>command({type:'pasteClipboard'})} style={r.bannerGhost}><Clipboard size={13} color="#FAF5FF"/><Text style={r.bannerGhostText}>Yapıştır</Text></Pressable>}
-          {selectedInfo.item.type!=='textbox'&&selectedInfo.item.type!=='note'&&(selectedInfo.item.stroke||selectedInfo.item.color)&&
+          {selectedInfo.item&&selectedInfo.item.type!=='textbox'&&selectedInfo.item.type!=='note'&&(selectedInfo.item.stroke||selectedInfo.item.color)&&
             <Pressable onPress={()=>setOpenDropdown(d=>d==='selProps'?null:'selProps')} style={r.bannerGhost}><Text style={r.bannerGhostText}>Özellikler</Text></Pressable>}
           <Pressable onPress={()=>command({type:'deleteSelected'})} style={[r.bannerGhost,{backgroundColor:'rgba(220,38,38,0.45)'}]}><Trash2 size={13} color="#FAF5FF"/><Text style={r.bannerGhostText}>Sil</Text></Pressable>
         </ScrollView>

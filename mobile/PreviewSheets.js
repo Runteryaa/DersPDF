@@ -176,7 +176,7 @@ const TEXT_BACKGROUNDS=[
 
 export function TextBoxModal({draftItem,onSave,onCancel,onDelete}){
   const input=useRef(null);
-  const [draft,setDraft]=useState(()=>({text:'',color:'#1f1b24',bg:'#fffdf7',fontSize:15,fontFamily:'sans',align:'left',...draftItem}));
+  const [draft,setDraft]=useState(()=>({text:'',color:'#1f1b24',bg:'transparent',fontSize:15,fontFamily:'sans',align:'left',...draftItem}));
   const [format,setFormat]=useState(false);
   const update=patch=>setDraft(prev=>({...prev,...patch}));
   const {text,color,bg,fontSize,fontFamily,align,bold,italic,underline}=draft;

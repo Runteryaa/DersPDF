@@ -36,6 +36,9 @@ html.tone-sepia .page{background:#EFE3C8}
 .overlay{pointer-events:none;z-index:4}
 .skel{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;background:#F3EEF6;transition:opacity 180ms ease;z-index:1}
 .page.ready .skel{opacity:0;pointer-events:none}
+.qmLayer{position:absolute;inset:0;pointer-events:none;z-index:4}
+.qm{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;box-sizing:border-box;border-radius:50%;background:#6B21A8;border:2px solid #FAF5FF;box-shadow:0 1px 4px rgba(0,0,0,.35);color:#FFFFFF;font:700 17px/26px -apple-system,BlinkMacSystemFont,sans-serif;text-align:center;user-select:none}
+.inlineText{position:absolute;z-index:5;box-sizing:border-box;margin:0;border:0;outline:none;background:transparent;resize:none;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word;touch-action:manipulation;-webkit-appearance:none;appearance:none;transform-origin:50% 50%;font-kerning:normal}
 .duri-dots{display:flex;gap:7px;align-items:center;color:#6D28D9}
 .duri-dots svg{width:20px;height:20px}
 .page.loading .duri-dots svg{animation:duri-hop .85s ease-in-out infinite}
@@ -97,13 +100,17 @@ try{
 
   let doc,slots=[],pages={},rotations={},currentPage=1,questionMarks=[],archive={},compare=null,cropSel=null,pageTone='normal',suppressControlsUntil=0;
   const qrQueue=[];let qrBusy=false;
-  let undoStack=[],redoStack=[],draft=null,selection=null,clipboardItem=null;
+  let undoStack=[],redoStack=[],draft=null,selection=null,clipboardItem=null,clipboardGroup=null;
+  // Lasso ile seçilen çizim/yazı grubu: {page, ids}. Tek öğe seçimi (selection) ile birlikte değil.
+  let groupSel=null;
   let tool='select',fingerDraw=false;
+  // Yerinde metin kutusu düzenleme (Önizleme gibi): aktif olan kutu ve onu yazan metin alanı.
+  let inlineText=null;
   let props={
     penColor:'#ac315d',penThickness:2.8,penOpacity:1,penStyle:'solid',
     hiColor:'#facc15',hiThickness:14,hiOpacity:0.36,
     shapeStroke:'#6b21a8',shapeFill:'transparent',shapeThickness:2.5,shapeOpacity:1,shapeStyle:'solid',
-    textColor:'#1f1b24',textBg:'#fffdf7',fontSize:15,fontFamily:'sans',align:'left',bold:false,italic:false,underline:false,
+    textColor:'#1f1b24',textBg:'transparent',fontSize:15,fontFamily:'sans',align:'left',bold:false,italic:false,underline:false,
     noteColor:'#fef08a',eraserSize:20
   };
   let viewMode='continuous',fitMode='fit-width',zoom=1,topInset=64,bottomInset=84;
@@ -126,6 +133,7 @@ try{
 
   const isInkTool=t=>t==='pen'||t==='sketch'||t==='eraser'||t==='highlighter';
   const isShapeTool=t=>t==='rect'||t==='circle'||t==='line'||t==='arrow'||t==='freeform';
+  const isLassoTool=t=>t==='lasso';
   const isTextTool=t=>t==='text-select'||t==='text-highlight'||t==='underline'||t==='strikethrough';
 
   function spreadIndex(page){
@@ -172,7 +180,7 @@ try{
 
   function updateInputModes(){
     const textMode=isTextTool(tool);
-    const captureInk=(fingerDraw&&isInkTool(tool))||isShapeTool(tool)||tool==='crop';
+    const captureInk=(fingerDraw&&isInkTool(tool))||isShapeTool(tool)||tool==='crop'||isLassoTool(tool);
     document.body.classList.toggle('text-mode',textMode);
     document.body.classList.toggle('ink-active',!textMode);
     document.body.classList.toggle('ink-capture',captureInk);
@@ -600,23 +608,24 @@ try{
   }
 
   // Takıldım işaretleri: yalnızca görünüm için, PDF'e ve dışa aktarıma yazılmaz.
-  function paintQuestionMarks(slot,ov){
+  // Takıldım işaretleri DOM'da çizilir: boyut CSS pikselinde sabit kalır (zoom ve canvas çözünürlüğünden
+  // bağımsız); konum sayfanın yüzdesi olarak tutulur, böylece zoomda kendiliğinden yerinde kalır.
+  function paintQuestionDom(slot){
+    if(!slot||!slot.view)return;
+    let layer=slot.qmLayer;
+    if(!layer){layer=slot.qmLayer=document.createElement('div');layer.className='qmLayer';slot.el.appendChild(layer);}
+    layer.textContent='';
     const list=questionMarks.filter(q=>q.page===slot.num);
-    if(!list.length||!slot.view)return;
-    const [l,b,rt,tp]=pageBounds(slot);
-    const k=slot.overlay.width/Math.max(1,slot.el.getBoundingClientRect().width);
-    ov.save();
+    if(!list.length)return;
+    const w=Math.max(1,slot.view.width),h=Math.max(1,slot.view.height);
     for(const q of list){
       const [px,py]=questionMarkerPdf(slot,q);
       const [x,y]=slot.view.convertToViewportPoint(px,py);
-      const rad=13*k;
-      ov.beginPath();ov.arc(x,y,rad,0,Math.PI*2);
-      ov.fillStyle='#6B21A8';ov.fill();
-      ov.lineWidth=2*k;ov.strokeStyle='#FAF5FF';ov.stroke();
-      ov.fillStyle='#FFFFFF';ov.font=`bold ${Math.round(15*k)}px sans-serif`;
-      ov.textAlign='center';ov.textBaseline='middle';ov.fillText('?',x,y+0.5*k);
+      const d=document.createElement('div');
+      d.className='qm';d.textContent='?';
+      d.style.left=(x/w*100)+'%';d.style.top=(y/h*100)+'%';
+      layer.appendChild(d);
     }
-    ov.restore();
   }
 
   // PDF'teki QR kodlar: sayfa görüntüsünden çözülür (taranmış sayfalarda da çalışır).
@@ -844,6 +853,7 @@ try{
       if(!isVectorItem(item))continue;
       if(movingId&&item.id===movingId)continue;
       if(hideIds&&hideIds.has(item.id))continue;
+      if(inlineText&&inlineText.slot===slot&&inlineText.item.id===item.id)continue;
       if(splitMap&&splitMap.has(item.id)){
         let inner='';
         for(const seg of splitMap.get(item.id))if(isVectorItem(seg))inner+=vecItemSvg(slot.view,toneItem(seg));
@@ -876,6 +886,7 @@ try{
 
   function paintSlot(slot){
     if(!slot||!slot.view||!slot.ink.width)return;
+    paintQuestionDom(slot);
     paintVector(slot);
     paintLiveVector(slot);
     const ctx=slot.ink.getContext('2d');
@@ -920,9 +931,30 @@ try{
     }
     const ov=slot.overlay.getContext('2d');
     ov.clearRect(0,0,slot.overlay.width,slot.overlay.height);
-    paintQuestionMarks(slot,ov);
     paintQrBadges(slot,ov);
     paintCropSelection(slot,ov);
+    if(groupSel&&groupSel.page===slot.num){
+      const members=groupMembers();
+      if(members.length){
+        const bb=groupBBox(members),s=slot.view.scale;
+        const a=slot.view.convertToViewportPoint(bb.x,bb.y),b=slot.view.convertToViewportPoint(bb.x+bb.w,bb.y+bb.h);
+        const x=Math.min(a[0],b[0]),y=Math.min(a[1],b[1]),w=Math.abs(b[0]-a[0]),h=Math.abs(b[1]-a[1]);
+        ov.save();
+        ov.strokeStyle='#6B21A8';ov.lineWidth=1.8*s;ov.setLineDash([6*s,4*s]);
+        ov.strokeRect(x-8*s,y-8*s,w+16*s,h+16*s);
+        ov.restore();
+      }
+    }
+    if(draft&&draft.mode==='lasso'&&draft.slot===slot&&draft.pts.length>1){
+      const s=slot.view.scale;
+      ov.save();
+      ov.beginPath();
+      draft.pts.forEach((p,i)=>{const v=slot.view.convertToViewportPoint(p[0],p[1]);if(i)ov.lineTo(v[0],v[1]);else ov.moveTo(v[0],v[1]);});
+      ov.closePath();
+      ov.fillStyle='rgba(107,33,168,0.08)';ov.fill();
+      ov.strokeStyle='#6B21A8';ov.lineWidth=1.6*s;ov.setLineDash([5*s,4*s]);ov.stroke();
+      ov.restore();
+    }
     if(selection&&selection.page===slot.num){
       const selItem=(pages[String(slot.num)]||[]).find(x=>x.id===selection.id);
       if(selItem){
@@ -979,6 +1011,75 @@ try{
     return {id:makeId('tb'),type:'textbox',x:clampToPage(px,left,right-w),y:clampToPage(py-h,bottom,top-h),w,h,rot:0,text:'',
       color:props.textColor,bg:props.textBg,fontSize:props.fontSize,fontFamily:props.fontFamily,align:props.align,
       bold:props.bold,italic:props.italic,underline:props.underline,opacity:1};
+  }
+
+  // Metin kutusunu sayfada yerinde yazmak için alan açar. Kutu, çizimdeki konum ve ölçeğiyle
+  // birebir hizalanır; yazı bitince (dokunup çıkınca) kutu normal çizim olarak kaydedilir.
+  function startInlineText(slot,item,isNew){
+    if(inlineText)finishInlineText();
+    if(!slot.view)return;
+    const view=slot.view;
+    const pageRot=(((view.rotation||0)%360)+360)%360;
+    const quarter=pageRot===90||pageRot===270;
+    const a=view.convertToViewportPoint(item.x,item.y),b=view.convertToViewportPoint(item.x+item.w,item.y+item.h);
+    const vx=Math.min(a[0],b[0]),vy=Math.min(a[1],b[1]),vw=Math.abs(b[0]-a[0]),vh=Math.abs(b[1]-a[1]);
+    const lw=quarter?vh:vw,lh=quarter?vw:vh;
+    const k=slot.el.clientWidth/Math.max(1,slot.ink.width);
+    const cx=(vx+vw/2)*k,cy=(vy+vh/2)*k;
+    const s=view.scale;
+    const ta=document.createElement('textarea');
+    ta.className='inlineText';
+    ta.value=item.text||'';
+    ta.spellcheck=false;
+    ta.setAttribute('autocapitalize','sentences');
+    ta.style.left=(cx-lw*k/2)+'px';
+    ta.style.top=(cy-lh*k/2)+'px';
+    ta.style.width=(lw*k)+'px';
+    ta.style.height=(lh*k)+'px';
+    ta.style.transform=pageRot?'rotate('+pageRot+'deg)':'';
+    ta.style.padding=(6*s*k)+'px';
+    ta.style.fontSize=((item.fontSize||15)*s*k)+'px';
+    ta.style.lineHeight='1.28';
+    ta.style.fontFamily=item.fontFamily==='serif'?'Georgia,serif':item.fontFamily==='mono'?'monospace':'-apple-system,BlinkMacSystemFont,sans-serif';
+    ta.style.fontWeight=item.bold?'700':'400';
+    ta.style.fontStyle=item.italic?'italic':'normal';
+    ta.style.textAlign=item.align||'left';
+    ta.style.textDecoration=item.underline?'underline':'none';
+    ta.style.color=item.color||'#1f1b24';
+    ta.style.caretColor=item.color||'#1f1b24';
+    inlineText={slot,item,isNew,ta};
+    slot.el.appendChild(ta);
+    // Metin alanına dokunmak sayfa dokunuşu (araç/kontrol) sayılmasın.
+    for(const type of ['pointerdown','touchstart','mousedown','click'])ta.addEventListener(type,e=>e.stopPropagation());
+    ta.addEventListener('blur',()=>{if(inlineText&&inlineText.ta===ta)finishInlineText();});
+    ta.addEventListener('keydown',e=>{if(e.key==='Escape')ta.blur();});
+    paintSlot(slot);
+    ta.focus({preventScroll:true});
+    try{ta.setSelectionRange(ta.value.length,ta.value.length);}catch{}
+  }
+
+  function finishInlineText(){
+    const cur=inlineText;
+    if(!cur)return;
+    inlineText=null;
+    const {slot,item,isNew,ta}=cur;
+    const text=ta.value;
+    ta.remove();
+    const key=String(slot.num),prev=cloneList(pages[key]||[]);
+    const exists=prev.some(x=>x.id===item.id);
+    if(!text.trim()){
+      // Boş bırakılan kutu kaydolmaz; var olan kutu boşaltılırsa silinir (Önizleme gibi).
+      if(exists){
+        if(selection&&selection.id===item.id){selection=null;send('selection',{page:0,item:null});}
+        pushEdit(slot.num,prev,prev.filter(x=>x.id!==item.id),true);
+      }else paintSlot(slot);
+    }else{
+      const fitted=fitTextBox(slot,{...item,text});
+      const next=exists?prev.map(x=>x.id===item.id?fitted:x):[...prev,fitted];
+      pushEdit(slot.num,prev,next,true);
+      selection={page:slot.num,id:fitted.id};paintSlot(slot);send('selection',{page:slot.num,item:fitted});
+    }
+    if(isNew){tool='select';updateBodyModes();send('toolChanged',{tool});}
   }
 
   function fitTextBox(slot,item){
@@ -1039,6 +1140,7 @@ try{
     const d=draft;
     draft=null;
     const slot=d.slot,key=String(slot.num);
+    if(d.mode==='lasso'){finishLasso(d);return;}
     if(d.mode==='tap'){
       if(!d.moved){
         suppressControlsUntil=Date.now()+500;
@@ -1047,7 +1149,10 @@ try{
       return;
     }
     if(d.mode==='placement'){
-      if(!d.moved)send('editItem',{page:slot.num,item:d.item,isNew:true});
+      if(!d.moved){
+        if(d.item.type==='textbox')startInlineText(slot,d.item,true);
+        else send('editItem',{page:slot.num,item:d.item,isNew:true});
+      }
       return;
     }
     if(d.mode==='crop'){
@@ -1422,6 +1527,35 @@ try{
     }
   }
 
+  // Takıldım işaretini (zoom dahil) görünen alanın ortasına getirir. Sayfanın üstüne değil,
+  // işaretin kendisine kaydırır; aynı sayfadaki iki soru arasında geçişte de çalışır.
+  function focusMark(m,smooth=true){
+    if(!doc||!slots.length||!m)return;
+    const num=Math.max(1,Math.min(doc.numPages,Math.trunc(Number(m.page))||1));
+    const slot=slots[num-1];
+    if(!slot)return;
+    currentPage=num;
+    updateBodyModes();
+    let fx=clampToPage(Number(m.nx)||0,0,1),fy=clampToPage(Number(m.ny)||0,0,1);
+    if(slot.view){
+      const [px,py]=questionMarkerPdf(slot,{nx:fx,ny:fy});
+      const [x,y]=slot.view.convertToViewportPoint(px,py);
+      fx=x/Math.max(1,slot.view.width);fy=y/Math.max(1,slot.view.height);
+    }
+    const sRect=scroller.getBoundingClientRect(),rect=slot.el.getBoundingClientRect();
+    const mx=rect.left-sRect.left+fx*rect.width,my=rect.top-sRect.top+fy*rect.height;
+    const cx=sRect.width/2,cy=topInset+(sRect.height-topInset-bottomInset)/2;
+    const maxLeft=Math.max(0,scroller.scrollWidth-scroller.clientWidth),maxTop=Math.max(0,scroller.scrollHeight-scroller.clientHeight);
+    programmaticUntil=Date.now()+(smooth?450:140);
+    scroller.scrollTo({
+      left:clampToPage(scroller.scrollLeft+mx-cx,0,maxLeft),
+      top:clampToPage(scroller.scrollTop+my-cy,0,maxTop),
+      behavior:smooth?'smooth':'auto'
+    });
+    send('page',{page:num,total:doc.numPages});
+    renderSlot(slot);
+  }
+
   function scrollToPage(num,smooth=true){
     if(!doc||!slots.length)return;
     const clamped=Math.max(1,Math.min(doc.numPages,num));
@@ -1465,6 +1599,12 @@ try{
     const pt=pointPdf(slot,e);
     const vp=slot.view.convertToViewportPoint(pt[0],pt[1]);
     const list=pages[String(slot.num)]||[];
+    if(groupSel&&groupSel.page===slot.num){
+      if(groupHitAt(slot,pt)){
+        return {kind:'moveGroup',slot,ids:groupSel.ids.slice(),startPt:pt,origs:new Map(groupMembers().map(m=>[m.id,JSON.parse(JSON.stringify(m))])),prev:cloneList(list),moved:false};
+      }
+      clearGroup();
+    }
     if(selection&&selection.page===slot.num){
       const cur=list.find(x=>x.id===selection.id);
       if(cur){
@@ -1496,8 +1636,105 @@ try{
     return null;
   }
 
+  function shiftItem(item,dx,dy){
+    const c=JSON.parse(JSON.stringify(item));
+    if(c.x!==undefined){c.x+=dx;c.y+=dy;}
+    else if(c.x1!==undefined){c.x1+=dx;c.y1+=dy;c.x2+=dx;c.y2+=dy;}
+    else if(c.points){c.points=c.points.map(p=>[p[0]+dx,p[1]+dy,...p.slice(2)]);}
+    else if(c.rects){c.rects=c.rects.map(r=>[r[0]+dx,r[1]+dy,r[2],r[3]]);}
+    return c;
+  }
+
+  function groupMembers(){
+    if(!groupSel)return [];
+    const list=pages[String(groupSel.page)]||[];
+    const set=new Set(groupSel.ids);
+    return list.filter(it=>set.has(it.id));
+  }
+
+  function groupHitAt(slot,pt){
+    const members=groupMembers();
+    if(!members.length)return false;
+    const tol=24/slot.view.scale,bb=groupBBox(members);
+    return pt[0]>=bb.x-tol&&pt[0]<=bb.x+bb.w+tol&&pt[1]>=bb.y-tol&&pt[1]<=bb.y+bb.h+tol;
+  }
+
+  // Parmakla dokunulan nokta şu anki seçimin (grup ya da tek öğe) üstünde mi.
+  function selectionHitAt(slot,clientX,clientY){
+    if(!slot?.view)return false;
+    const r=slot.ink.getBoundingClientRect();
+    const pt=slot.view.convertToPdfPoint((clientX-r.left)*slot.ink.width/r.width,(clientY-r.top)*slot.ink.height/r.height);
+    if(groupSel&&groupSel.page===slot.num)return groupHitAt(slot,pt);
+    if(selection&&selection.page===slot.num){
+      const it=(pages[String(slot.num)]||[]).find(x=>x.id===selection.id);
+      if(!it)return false;
+      const bb=itemBBoxPdf(it),tol=24/slot.view.scale;
+      return pt[0]>=bb.x-tol&&pt[0]<=bb.x+bb.w+tol&&pt[1]>=bb.y-tol&&pt[1]<=bb.y+bb.h+tol;
+    }
+    return false;
+  }
+
+  function groupBBox(items){
+    let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+    for(const it of items){const b=itemBBoxPdf(it);x0=Math.min(x0,b.x);y0=Math.min(y0,b.y);x1=Math.max(x1,b.x+b.w);y1=Math.max(y1,b.y+b.h);}
+    return {x:x0,y:y0,w:x1-x0,h:y1-y0};
+  }
+
+  function clearGroup(){
+    if(!groupSel)return;
+    const page=groupSel.page;
+    groupSel=null;
+    if(slots[page-1])paintSlot(slots[page-1]);
+    send('selection',{page:0,item:null});
+  }
+
+  function applyGroupMove(e){
+    const si=selInteraction,slot=si.slot,key=String(slot.num);
+    const pt=pointPdf(slot,e);
+    const dx=pt[0]-si.startPt[0],dy=pt[1]-si.startPt[1];
+    if(!si.moved&&Math.hypot(e.clientX-si.screenX,e.clientY-si.screenY)<5)return;
+    si.moved=true;
+    pages[key]=(pages[key]||[]).map(it=>si.origs.has(it.id)?shiftItem(si.origs.get(it.id),dx,dy):it);
+    paintSlot(slot);
+  }
+
+  function pointInPoly(p,poly){
+    let inside=false;
+    for(let i=0,j=poly.length-1;i<poly.length;j=i++){
+      const [xi,yi]=poly[i],[xj,yj]=poly[j];
+      if(((yi>p[1])!==(yj>p[1]))&&(p[0]<(xj-xi)*(p[1]-yi)/((yj-yi)||1e-9)+xi))inside=!inside;
+    }
+    return inside;
+  }
+
+  // Çizgi/kalem: noktalarından biri halkanın içinde mi. Kutu/yazı: köşe/merkez veya halka köşesi kutunun içinde mi.
+  function lassoHits(item,poly){
+    const stroke=item.type==='pen'||item.type==='sketch'||(item.type==='highlighter'&&item.mode==='freehand')||item.type==='freeform';
+    if(stroke&&item.points?.length)return item.points.some(p=>pointInPoly(p,poly));
+    if(item.x1!==undefined)return [[item.x1,item.y1],[item.x2,item.y2]].some(p=>pointInPoly(p,poly));
+    const bb=itemBBoxPdf(item);
+    const probes=[[bb.x,bb.y],[bb.x+bb.w,bb.y],[bb.x+bb.w,bb.y+bb.h],[bb.x,bb.y+bb.h],[bb.x+bb.w/2,bb.y+bb.h/2]];
+    if(probes.some(p=>pointInPoly(p,poly)))return true;
+    return poly.some(p=>p[0]>=bb.x&&p[0]<=bb.x+bb.w&&p[1]>=bb.y&&p[1]<=bb.y+bb.h);
+  }
+
+  function finishLasso(d){
+    const slot=d.slot;
+    if(!d.moved||d.pts.length<3){clearGroup();paintSlot(slot);return;}
+    const ids=(pages[String(slot.num)]||[]).filter(it=>lassoHits(it,d.pts)).map(it=>it.id);
+    if(!ids.length){clearGroup();paintSlot(slot);return;}
+    selection=null;
+    groupSel={page:slot.num,ids};
+    paintSlot(slot);
+    send('selection',{page:slot.num,item:null,group:{count:ids.length}});
+    // Parmakla yapılan seçimden sonra araç kapanır: parmak artık seçili grubu kaydırır.
+    // Kalemle yapılan seçimde lasso açık kalır, kalem grubu taşır.
+    if(d.pointerType==='touch'){tool='select';updateBodyModes();send('toolChanged',{tool});}
+  }
+
   function applyTransformInteraction(e){
     if(!selInteraction)return;
+    if(selInteraction.kind==='moveGroup'){applyGroupMove(e);return;}
     const slot=selInteraction.slot;
     const key=String(slot.num),list=pages[key]||[];
     const idx=list.findIndex(x=>x.id===selInteraction.id);
@@ -1550,7 +1787,7 @@ try{
       const [l,b,rt,tp]=pageBounds(slot);
       const nx=clampToPage((pt[0]-l)/(rt-l),0,1),ny=clampToPage((tp-pt[1])/(tp-b),0,1);
       draft={mode:'tap',slot,pointerId:e.pointerId,pointerType:e.pointerType,screenX:e.clientX,screenY:e.clientY,
-        action:'stuck',payload:{page:slot.num,nx,ny}};
+        action:'stuck',payload:{page:slot.num,nx,ny,zoom}};
       return;
     }
     if(tool==='select'&&slot.view){
@@ -1570,7 +1807,17 @@ try{
       return;
     }
     if(tool==='pan')return;
-    if(tool==='select'){
+    // Lasso açıkken kalemle mevcut grubun üstüne basmak grubu taşır; diğer her durumda yeni lasso çizer.
+    const isTouch=e.pointerType==='touch';
+    const onGroup=!isTouch&&groupSel&&groupSel.page===slot.num&&groupHitAt(slot,pt);
+    if(isLassoTool(tool)&&!onGroup){
+      draft={mode:'lasso',slot,pointerId:e.pointerId,pointerType:e.pointerType,pts:[pt],screenX:e.clientX,screenY:e.clientY,moved:false};
+      try{slot.ink.setPointerCapture(e.pointerId);}catch{}
+      return;
+    }
+    if(tool==='select'||isLassoTool(tool)){
+      // Parmak yalnızca seçilmiş öğeyi taşır; başka yere dokunuş sayfayı kaydırır.
+      if(isTouch&&!selectionHitAt(slot,e.clientX,e.clientY))return;
       selInteraction=handleSelectionToolDown(slot,e);
       if(selInteraction){
         Object.assign(selInteraction,{pointerId:e.pointerId,pointerType:e.pointerType,screenX:e.clientX,screenY:e.clientY});
@@ -1631,6 +1878,7 @@ try{
     if(draft.screenX!==undefined&&Math.hypot(e.clientX-draft.screenX,e.clientY-draft.screenY)>6)draft.moved=true;
     if(draft.mode==='placement'||draft.mode==='tap')return;
     if(draft.mode==='crop'){draft.b=pointPdf(slot,e);paintSlot(slot);return;}
+    if(draft.mode==='lasso'){draft.pts.push(pointPdf(slot,e));paintSlot(slot);return;}
     const pt=pointPdf(slot,e);
     if(draft.mode==='eraser'){
       draft.pending.push(pt);
@@ -1819,7 +2067,7 @@ try{
       ink.ondblclick=e=>{
         if(tool==='select'&&selection&&selection.page===slot.num){
           const item=(pages[String(slot.num)]||[]).find(x=>x.id===selection.id);
-          if(item?.type==='textbox')send('editItem',{page:slot.num,item,isNew:false});
+          if(item?.type==='textbox')startInlineText(slot,item,false);
         }
       };
 
@@ -1981,8 +2229,7 @@ try{
     if(trackPinch(e.touches)){if(e.cancelable)e.preventDefault();return;}
     if(e.touches.length===1&&tool==='select'&&e.touches[0].touchType!=='stylus'){
       const t=e.touches[0];
-      const slot=findSlotAtScreenPoint(t.clientX,t.clientY);
-      if(hitsAnyAnnotationOrHandle(slot,t.clientX,t.clientY))e.preventDefault();
+      if(selectionHitAt(findSlotAtScreenPoint(t.clientX,t.clientY),t.clientX,t.clientY))e.preventDefault();
     }
   },{passive:false});
 
@@ -2018,10 +2265,9 @@ try{
     lastTouchAt=Date.now();
     if(!c||e.type!=='touchend'||e.touches.length||multiTouchLock||pinchState||draft||selInteraction)return;
     if(Date.now()-c.t>350||Date.now()<suppressControlsUntil)return;
-    if(['textbox','note','stuck','crop','eraser'].includes(tool)||isShapeTool(tool)||(fingerDraw&&isInkTool(tool)))return;
+    if(['textbox','note','stuck','crop','eraser','lasso'].includes(tool)||isShapeTool(tool)||(fingerDraw&&isInkTool(tool)))return;
     if(window.getSelection()?.toString()?.trim())return;
     const slot=findSlotAtScreenPoint(c.x,c.y);
-    if(slot&&tool==='select'&&hitsAnyAnnotationOrHandle(slot,c.x,c.y))return;
     setTimeout(toggleControls,40);
   }
   const endTouch=e=>{
@@ -2068,6 +2314,7 @@ try{
 
   window.command=async m=>{
     if(disposed)return;
+    if(inlineText&&['tool','view','page','load','dispose','zoom','undo','redo','deleteItem','deleteSelected','upsertItem'].includes(m.type))finishInlineText();
     try{
       if(m.type==='dispose'){
         disposePdf();
@@ -2093,13 +2340,16 @@ try{
         const r1=(first.rotate+(rotations[startPage]||0)+360)%360;
         const v1=first.getViewport({scale:1,rotation:r1});
         document.documentElement.style.setProperty('--ratio',String(v1.width/v1.height));
+        if(typeof m.zoom==='number')zoom=Math.max(0.5,Math.min(4.0,m.zoom));
         createSlots(doc.numPages,v1.width/v1.height,v1.width);
+        applySizes();
         currentPage=startPage;
         await renderSlot(slots[startPage-1]);
         if(disposed)return;
         if(!slots[startPage-1].rendered)throw new Error(`PDF açıldı ancak sayfa ${startPage} görüntülenemedi.`);
         opening=false;
-        scrollToPage(pendingPage||startPage,false);
+        if(m.focus&&m.focus.page===startPage&&!pendingPage)focusMark(m.focus,false);
+        else scrollToPage(pendingPage||startPage,false);
         pendingPage=null;
         send('documentRendered');
         const [meta,outline]=await Promise.all([doc.getMetadata().catch(()=>null),doc.getOutline().catch(()=>[])]);
@@ -2161,11 +2411,23 @@ try{
         const octx=out.getContext('2d');
         octx.fillStyle='#FFFFFF';octx.fillRect(0,0,sw,sh);
         octx.drawImage(slot.paper,sx,sy,sw,sh,0,0,sw,sh);
-        if(m.withInk)octx.drawImage(slot.ink,sx,sy,sw,sh,0,0,sw,sh);
+        if(m.withInk){
+          // Kalem, sketch ve fosforlu çizimler ekranda ayrı SVG katmanında durur (slot.vec); kırpmaya dahil edilmeleri gerekir.
+          // Ekrandaki sıra korunur: önce vektörler, sonra canvas (şekil/metin) katmanı.
+          const vecCanvas=document.createElement('canvas');vecCanvas.width=slot.paper.width;vecCanvas.height=slot.paper.height;
+          const vctx=vecCanvas.getContext('2d');
+          for(const item of pages[String(slot.num)]||[])if(isVectorItem(item))renderItem(vctx,slot.view,item);
+          octx.drawImage(vecCanvas,sx,sy,sw,sh,0,0,sw,sh);
+          vecCanvas.width=vecCanvas.height=0;
+          octx.drawImage(slot.ink,sx,sy,sw,sh,0,0,sw,sh);
+        }
         send('cropData',{b64:out.toDataURL('image/png').split(',')[1],withInk:!!m.withInk});
       }else if(m.type==='questions'){
         questionMarks=m.list||[];
         paintAllQuestionMarks();
+      }else if(m.type==='focusMark'){
+        if(typeof m.zoom==='number'){zoom=Math.max(0.5,Math.min(4.0,m.zoom));updateBodyModes();applySizes();}
+        focusMark(m,true);
       }else if(m.type==='page'){
         if(opening||!doc)pendingPage=m.page;
         else scrollToPage(m.page,true);
@@ -2180,6 +2442,7 @@ try{
         if(tool!=='crop'&&cropSel){const old=cropSel.slot;cropSel=null;paintSlot(old);}
         if(typeof m.fingerDraw==='boolean')fingerDraw=m.fingerDraw;
         if(tool!=='select'&&selection){const p=selection.page;selection=null;paintSlot(slots[p-1]);send('selection',{page:0,item:null});}
+        if(tool!=='select'&&!isLassoTool(tool))clearGroup();
         updateInputModes();
       }else if(m.type==='props'){
         props={...props,...(m.props||{})};
@@ -2228,6 +2491,12 @@ try{
           :{id:makeId('tx'),type:m.kind,rects:m.rects,color:m.kind==='strike'?'#dc2626':'#2563eb',opacity:1};
         pushEdit(m.page,prev,[...prev,item],true);
         window.getSelection()?.removeAllRanges();
+      }else if(m.type==='deleteSelected'&&groupSel&&!selection){
+        const g=groupSel,prev=cloneList(pages[String(g.page)]||[]);
+        const drop=new Set(g.ids);
+        const next=prev.filter(it=>!drop.has(it.id));
+        clearGroup();
+        if(next.length!==prev.length)pushEdit(g.page,prev,next,false);
       }else if(m.type==='deleteItem'||(m.type==='deleteSelected'&&selection)){
         const target=m.type==='deleteItem'?m:selection;
         const prev=cloneList(pages[String(target.page)]);
@@ -2237,6 +2506,13 @@ try{
         if(wasSelected)selection=null;
         pushEdit(target.page,prev,next,false);
         if(wasSelected)send('selection',{page:0,item:null});
+      }else if(m.type==='duplicateSelected'&&groupSel&&!selection){
+        const g=groupSel,prev=cloneList(pages[String(g.page)]||[]);
+        const copies=prev.filter(it=>g.ids.includes(it.id)).map(it=>{const c=shiftItem(it,18,-18);c.id=makeId('cp');return c;});
+        if(!copies.length)return;
+        groupSel={page:g.page,ids:copies.map(c=>c.id)};
+        pushEdit(g.page,prev,[...prev,...copies],false);
+        paintSlot(slots[g.page-1]);send('selection',{page:g.page,item:null,group:{count:copies.length}});
       }else if(m.type==='duplicateSelected'&&selection){
         const key=String(selection.page),prev=cloneList(pages[key]);
         const orig=prev.find(x=>x.id===selection.id);if(!orig)return;
@@ -2246,9 +2522,18 @@ try{
         else if(copy.points){copy.points=copy.points.map(p=>[p[0]+18,p[1]-18,...p.slice(2)]);}
         pushEdit(selection.page,prev,[...prev,copy],false);
         selection={page:selection.page,id:copy.id};paintSlot(slots[selection.page-1]);send('selection',{page:selection.page,item:copy});
+      }else if(m.type==='copySelected'&&groupSel&&!selection){
+        clipboardGroup=groupMembers().map(it=>JSON.parse(JSON.stringify(it)));clipboardItem=null;
       }else if(m.type==='copySelected'&&selection){
         const orig=(pages[String(selection.page)]||[]).find(x=>x.id===selection.id);
-        if(orig)clipboardItem=cloneList(orig);
+        if(orig){clipboardItem=cloneList(orig);clipboardGroup=null;}
+      }else if(m.type==='pasteClipboard'&&clipboardGroup){
+        const key=String(currentPage),prev=cloneList(pages[key]);
+        const copies=clipboardGroup.map(it=>{const c=shiftItem(it,24,-24);c.id=makeId('pst');return c;});
+        selection=null;
+        groupSel={page:currentPage,ids:copies.map(c=>c.id)};
+        pushEdit(currentPage,prev,[...prev,...copies],false);
+        paintSlot(slots[currentPage-1]);send('selection',{page:currentPage,item:null,group:{count:copies.length}});
       }else if(m.type==='pasteClipboard'&&clipboardItem){
         const key=String(currentPage),prev=cloneList(pages[key]);
         const copy=cloneList(clipboardItem);copy.id=makeId('pst');
@@ -2261,12 +2546,12 @@ try{
         cancelDraft();if(!undoStack.length)return;
         const entry=undoStack.pop();redoStack.push(entry);
         pages[String(entry.page)]=cloneList(entry.prev);
-        selection=null;paintSlot(slots[entry.page-1]);emitInk(entry.page);send('selection',{page:0,item:null});
+        selection=null;groupSel=null;paintSlot(slots[entry.page-1]);emitInk(entry.page);send('selection',{page:0,item:null});
       }else if(m.type==='redo'){
         cancelDraft();if(!redoStack.length)return;
         const entry=redoStack.pop();undoStack.push(entry);
         pages[String(entry.page)]=cloneList(entry.next);
-        selection=null;paintSlot(slots[entry.page-1]);emitInk(entry.page);send('selection',{page:0,item:null});
+        selection=null;groupSel=null;paintSlot(slots[entry.page-1]);emitInk(entry.page);send('selection',{page:0,item:null});
       }else if(m.type==='search'){
         const q=(m.query||'').trim().toLowerCase();
         activeSearchQuery=q;activeSearchPage=0;
