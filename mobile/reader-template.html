@@ -302,13 +302,17 @@ try{
     if(disposed)return;
     disposed=true;
     observer?.disconnect();
+    clearTimeout(drainTimer);
+    for(const job of renderQueue.values())job.done.forEach(done=>done());
+    renderQueue.clear();
+    textQueue.length=qrQueue.length=thumbQueue.length=0;
     pendingRanges.length=0;
     activeRange=null;
     loadingTask?.destroy().catch(()=>{});
   }
 
   window.addEventListener('pagehide',disposePdf,{once:true});
-  let sentInk={},sentArchive='{}',lastScrollAt=0;
+  let lastScrollAt=0;
   const textQueue=[];let textBusy=false;
   function queueText(slot,p,textVp){
     slot.textToken=(slot.textToken||0)+1;
@@ -318,6 +322,7 @@ try{
     if(!textBusy){textBusy=true;setTimeout(pumpText,150);}
   }
   async function pumpText(){
+    if(disposed)return;
     if(pinchState||Date.now()-lastScrollAt<220){setTimeout(pumpText,160);return;}
     textQueue.sort((a,b)=>Math.abs(a.slot.num-currentPage)-Math.abs(b.slot.num-currentPage));
     const job=textQueue.shift();
@@ -340,28 +345,13 @@ try{
     }
     setTimeout(pumpText,80);
   }
-  function seedSentInk(){
-    sentArchive=JSON.stringify(archive);
-    setTimeout(()=>{
-      for(const k of Object.keys(pages)){
-        if(sentInk[k]===undefined&&pages[k]&&pages[k].length)sentInk[k]=JSON.stringify(pages[k]);
-      }
-    },900);
-  }
-  function emitInk(notifyTimer=false){
-    const changed={},removed=[];
-    for(const k of new Set([...Object.keys(pages),...Object.keys(sentInk)])){
-      const list=pages[k];
-      if(!list||!list.length){
-        if(sentInk[k]!==undefined){removed.push(k);delete sentInk[k];}
-        continue;
-      }
-      const str=JSON.stringify(list);
-      if(sentInk[k]!==str){changed[k]=str;sentInk[k]=str;}
-    }
-    const arch=JSON.stringify(archive);
+  // Send only the committed page, including a removal immediately after reopening.
+  function emitInk(pageNum,notifyTimer=false,archiveChanged=false){
+    const key=String(pageNum),list=pages[key],changed={},removed=[];
+    if(list?.length)changed[key]=JSON.stringify(list);
+    else removed.push(key);
     const msg={delta:true,changed,removed,canUndo:undoStack.length>0,canRedo:redoStack.length>0};
-    if(arch!==sentArchive){sentArchive=arch;msg.archive=archive;}
+    if(archiveChanged)msg.archive=archive;
     send('ink',msg);
     if(notifyTimer)send('activity',{kind:'ink'});
   }
@@ -372,7 +362,7 @@ try{
     redoStack=[];
     pages[String(pageNum)]=cloneList(nextList);
     paintSlot(slots[pageNum-1]);
-    emitInk(notifyTimer);
+    emitInk(pageNum,notifyTimer);
   }
 
   function dashArray(style,scale,thick){
@@ -497,23 +487,33 @@ try{
         if(item.fill&&item.fill!=='transparent'){ctx.save();ctx.globalAlpha=op*0.35;ctx.fillStyle=item.fill;ctx.fill();ctx.restore();}
         if(item.stroke&&item.stroke!=='transparent'){ctx.strokeStyle=item.stroke;ctx.stroke();}
       }else if(item.type==='textbox'){
-        if(item.bg&&item.bg!=='transparent'){ctx.fillStyle=item.bg;ctx.fillRect(vx,vy,vw,vh);}
+        // Sayfa 90°/270° döndürüldüğünde ekrandaki kutu (vw×vh) yer değiştirir. Metin, kutunun gerçek
+        // (dik) ölçüsünde yazılıp sayfayla birlikte döndürülür; böylece her 2 harfte satır atlamaz.
+        const pageRot=(((view.rotation||0)%360)+360)%360;
+        const quarter=pageRot===90||pageRot===270;
+        const lw=quarter?vh:vw,lh=quarter?vw:vh;
+        ctx.save();
+        ctx.translate(cx,cy);
+        if(pageRot)ctx.rotate((pageRot*Math.PI)/180);
+        ctx.translate(-lw/2,-lh/2);
+        if(item.bg&&item.bg!=='transparent'){ctx.fillStyle=item.bg;ctx.fillRect(0,0,lw,lh);}
         const fs=applyTextFont(ctx,item,s);
         ctx.fillStyle=item.color||'#1f1b24';
         ctx.textAlign=item.align||'left';
-        const pad=6*s,tx=item.align==='center'?vx+vw/2:item.align==='right'?vx+vw-pad:vx+pad;
-        let ty=vy+fs+pad*0.6;
-        const textWidth=Math.max(10,vw-pad*2);
+        const pad=6*s,tx=item.align==='center'?lw/2:item.align==='right'?lw-pad:pad;
+        let ty=fs+pad*0.6;
+        const textWidth=Math.max(10,lw-pad*2);
         for(const line of wrapAnnotationText(item.text,text=>ctx.measureText(text).width,textWidth)){
-          if(ty>vy+vh)break;
+          if(ty>lh)break;
           ctx.fillText(line,tx,ty,textWidth);
           if(item.underline){
-            const tw=Math.min(vw-pad*2,ctx.measureText(line).width);
+            const tw=Math.min(lw-pad*2,ctx.measureText(line).width);
             const ux=item.align==='center'?tx-tw/2:item.align==='right'?tx-tw:tx;
             ctx.fillRect(ux,ty+2*s,tw,Math.max(1,1.2*s));
           }
           ty+=fs*1.28;
         }
+        ctx.restore();
       }else if(item.type==='signature'&&item.strokes){
         ctx.strokeStyle=item.color||'#1f1b24';ctx.lineWidth=2.4*s;ctx.lineCap=ctx.lineJoin='round';
         for(const st of item.strokes){
@@ -623,6 +623,7 @@ try{
     if(!qrBusy){qrBusy=true;setTimeout(pumpQr,500);}
   }
   function pumpQr(){
+    if(disposed)return;
     // Yalnızca sayfa dururken ve kullanıcı dokunmuyorken, sadece görünen sayfa taranır.
     if(pinchState||multiTouchLock||draft||activeTouches.size||Date.now()-lastScrollAt<1500){setTimeout(pumpQr,900);return;}
     const slot=qrQueue.shift();
@@ -1223,7 +1224,7 @@ try{
   const renderQueue=new Map();
   let activeRenders=0;
   function renderSlot(slot,force=false){
-    if(!doc||!slot)return Promise.resolve();
+    if(disposed||!doc||!slot)return Promise.resolve();
     if(!force&&(slot.renderWidth===slotWidth(slot)&&slot.rendered||slot.rendering&&slot.renderTargetWidth===slotWidth(slot)))return Promise.resolve();
     return new Promise(resolve=>{
       const entry=renderQueue.get(slot)||{force:false,done:[]};
@@ -1282,6 +1283,7 @@ try{
     slot.renderTargetWidth=slotWidth(slot);
     try{
       const p=await doc.getPage(slot.num);
+      if(disposed)return;
       const rot=(p.rotate+(rotations[slot.num]||0)+360)%360;
       const base=p.getViewport({scale:1,rotation:rot});
       slot.baseWidth=base.width;
@@ -1301,6 +1303,7 @@ try{
       bitmap.width=Math.ceil(view.width);
       bitmap.height=Math.ceil(view.height);
       await p.render({canvasContext:bitmap.getContext('2d'),viewport:view}).promise;
+      if(disposed){bitmap.width=bitmap.height=0;return;}
       slot.view=view;
       if(bitmap!==slot.paper){
         slot.paper.width=bitmap.width;
@@ -1316,6 +1319,7 @@ try{
       slot.textVp=textVp;
       slot.renderWidth=cssW;
       slot.rendered=true;slot.el.classList.add('ready');
+      renderedSlots.add(slot);
       paintSlot(slot);
       scheduleQrScan(slot);
       // Metin katmanı (binlerce span) kaydırma sırasında değil, kaydırma durunca kurulur.
@@ -1324,6 +1328,7 @@ try{
       if(!disposed)send('pageError',{page:slot.num,message:e.message});
     }finally{
       slot.rendering=false;
+      if(slot.rendered)evictSlot(slot,currentPage);
       slot.el.classList.remove('loading');
       if(slot.rerender){
         slot.rerender=false;
@@ -1344,16 +1349,25 @@ try{
     }
   }
 
+  const renderedSlots=new Set();
   function evictFar(center){
-    for(const slot of slots){
+    for(const slot of renderedSlots)evictSlot(slot,center);
+  }
+  function evictSlot(slot,center){
       if(slot.rendered&&!slot.rendering&&Math.abs(slot.num-center)>(LITE>=1?1:2)&&!visibleSet.has(slot.num)&&!(draft&&draft.slot===slot)&&!(selection&&selection.page===slot.num)){
+        renderedSlots.delete(slot);
+        slot.textToken=(slot.textToken||0)+1;
+        slot.textLayer?.cancel();
+        slot.textLayer=null;
+        slot.textVp=null;
+        const queued=textQueue.findIndex(job=>job.slot===slot);
+        if(queued>=0)textQueue.splice(queued,1);
         slot.rendered=false;slot.view=null;slot.textEl.innerHTML='';slot.vec.innerHTML='';slot.vecList=null;slot.vecLive.innerHTML='';slot.liveOn=false;
         if(slot.inkCache){slot.inkCache.width=slot.inkCache.height=0;slot.inkCache=null;slot.inkCacheList=null;}
         slot.paper.width=slot.ink.width=slot.overlay.width=0;
         slot.paper.height=slot.ink.height=slot.overlay.height=0;
         slot.el.classList.remove('ready');
       }
-    }
   }
 
   function visibleCenterPage(){
@@ -1736,7 +1750,7 @@ try{
       while(thumbQueue.length){
         // Sayfa çizilirken ya da kaydırılırken bekle: önce okunan sayfa gelsin.
         while(activeRenders>0||renderQueue.size||Date.now()-lastScrollAt<300)await new Promise(r=>setTimeout(r,140));
-        if(!doc)break;
+        if(disposed||!doc)break;
         const num=thumbQueue.shift();
         if(thumbSent.has(num)||num<1||num>doc.numPages)continue;
         thumbSent.add(num);
@@ -1822,7 +1836,11 @@ try{
       for(const entry of entries){
         const num=Number(entry.target.dataset.page);
         if(entry.isIntersecting)visibleSet.add(num);else visibleSet.delete(num);
-        if(!entry.isIntersecting||opening)continue;
+        if(opening)continue;
+        if(!entry.isIntersecting){
+          if(slots[num-1]?.rendered)evictSlot(slots[num-1],currentPage);
+          continue;
+        }
         const slot=slots[Number(entry.target.dataset.page)-1];
         if(slot)renderSlot(slot);
       }
@@ -2048,7 +2066,6 @@ try{
         opening=true;
         pages=normalizeStore(m.annotations);
         archive=normalizeArchive(m.annotations);
-        sentInk={};seedSentInk();
         compare=null;cropSel=null;
         questionMarks=m.questions||[];
         rotations=m.rotations||{};
@@ -2072,7 +2089,9 @@ try{
         opening=false;
         scrollToPage(pendingPage||startPage,false);
         pendingPage=null;
+        send('documentRendered');
         const [meta,outline]=await Promise.all([doc.getMetadata().catch(()=>null),doc.getOutline().catch(()=>[])]);
+        if(disposed)return;
         send('docInfo',{
           pages:doc.numPages,
           width:Math.round(v1.width),height:Math.round(v1.height),
@@ -2092,7 +2111,7 @@ try{
         undoStack=undoStack.filter(e=>e.page!==page);redoStack=redoStack.filter(e=>e.page!==page);
         if(selection&&selection.page===page){selection=null;send('selection',{page:0,item:null});}
         compare={page,index:archive[key].length-1,ghost:false};
-        emitInk();paintSlot(slots[page-1]);
+        emitInk(page,false,true);paintSlot(slots[page-1]);
         send('attempts',{page,count:archive[key].length,index:compare.index,ghost:false});
       }else if(m.type==='compare'){
         if(!m.on){const p=compare&&compare.page;compare=null;send('attempts',{page:0});if(p)paintSlot(slots[p-1]);return;}
@@ -2116,7 +2135,7 @@ try{
         if(selection&&selection.page===page){selection=null;send('selection',{page:0,item:null});}
         if(list.length)compare={page,index:Math.min(compare.index,list.length-1),ghost:compare.ghost};
         else compare=null;
-        emitInk();paintSlot(slots[page-1]);
+        emitInk(page,false,true);paintSlot(slots[page-1]);
         send('attempts',compare?{page,count:list.length,index:compare.index,ghost:compare.ghost}:{page:0});
       }else if(m.type==='cropClear'){
         if(cropSel){const old=cropSel.slot;cropSel=null;paintSlot(old);}
@@ -2230,12 +2249,12 @@ try{
         cancelDraft();if(!undoStack.length)return;
         const entry=undoStack.pop();redoStack.push(entry);
         pages[String(entry.page)]=cloneList(entry.prev);
-        selection=null;paintSlot(slots[entry.page-1]);emitInk(false);send('selection',{page:0,item:null});
+        selection=null;paintSlot(slots[entry.page-1]);emitInk(entry.page);send('selection',{page:0,item:null});
       }else if(m.type==='redo'){
         cancelDraft();if(!redoStack.length)return;
         const entry=redoStack.pop();undoStack.push(entry);
         pages[String(entry.page)]=cloneList(entry.next);
-        selection=null;paintSlot(slots[entry.page-1]);emitInk(false);send('selection',{page:0,item:null});
+        selection=null;paintSlot(slots[entry.page-1]);emitInk(entry.page);send('selection',{page:0,item:null});
       }else if(m.type==='search'){
         const q=(m.query||'').trim().toLowerCase();
         activeSearchQuery=q;activeSearchPage=0;

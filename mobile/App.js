@@ -3,7 +3,7 @@ import {
   AccessibilityInfo, Alert, Animated, BackHandler, Dimensions, Easing, Image, Keyboard, KeyboardAvoidingView, Modal,
   Platform, Pressable, ScrollView, Share as NativeShare, StatusBar, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions
 } from 'react-native';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { captureRef, releaseCapture } from 'react-native-view-shot';
 import * as Picker from 'expo-document-picker';
 import * as Linking from 'expo-linking';
@@ -25,7 +25,7 @@ import { countAnnotations, exportAnnotatedPdf, normalizeAnnotations } from './pr
 import {
   bookAnnotationsState,createCategory,dashboard,deleteBook,deleteCategory,fileFor,importBook,moveBook,parseDays,removeGoal,
   renameBook,saveBookCover,saveBookCoverStyle,saveDuriBreak,saveSettings,saveSetup,setGoal,
-  openQuestions,solveQuestion,targetForDay,weeklyTargetForGoal,
+  openQuestions,solveQuestion,targetForDay,weeklyTargetForGoal,goalWork,goalProgress,
   duriMemory,listReviews,completeReviewStep,removeReview,savePage,REVIEW_STEPS_DAYS,duriPoints
 } from './store';
 import { ExamPanel } from './exam-panel';
@@ -101,6 +101,10 @@ function formatMinutes(totalMin){
 function formatClockRange(start,end){
   const fmt=ts=>new Date(ts).toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'});
   return `${fmt(start)} – ${fmt(end)}`;
+}
+
+function formatRemaining(ms){
+  return ms>=60000?formatMinutes(Math.ceil(ms/60000)):formatDuration(ms);
 }
 
 function makeWeekDays(baseMin,sundayZero=false){
@@ -253,11 +257,11 @@ function buildLayout(t){
     wizardFooter:{paddingTop:8,borderTopWidth:1,borderColor:t.line},
     formActions:{flexDirection:'row',justifyContent:'flex-end',flexWrap:'wrap',gap:8,paddingTop:6,paddingBottom:8},
     // Visual PDF Cover Grid Cards (sized directly to vertical A4 proportions)
-    coverGrid:{flexDirection:'row',flexWrap:'wrap',gap:10,alignItems:'stretch'},
+    coverGrid:{flexDirection:'row',flexWrap:'wrap',gap:10,alignItems:'flex-start'},
     coverCard:{maxWidth:'100%',borderRadius:24,padding:10,backgroundColor:t.paper,borderWidth:1.5,borderBottomWidth:5,borderColor:t.line,borderBottomColor:t.dark?t.btnLip:t.edge,gap:7,boxShadow:t.cardShadow},
     coverTapArea:{gap:7},
     coverMetaBlock:{gap:4,paddingHorizontal:2},
-    coverActions:{flexDirection:'row',gap:5,paddingTop:6,marginTop:'auto',borderTopWidth:1,borderColor:t.line},
+    coverActions:{flexDirection:'row',gap:5,paddingTop:6,borderTopWidth:1,borderColor:t.line},
     cardActBtn:{flex:1,minHeight:35,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:3,paddingHorizontal:5,paddingVertical:4,borderRadius:11,borderWidth:1.5,borderBottomWidth:3},
     cardActText:{fontSize:11,fontWeight:'800'},
     // Modals (Book Options & Home Share)
@@ -396,13 +400,26 @@ function CategoryTrash({name,onPress}){
 
 function FloatingPanel({title,onClose,children,footer,revealBackground=false,bottom=false}){
   const {c:colors,s:styles,dark}=useTheme();
+  const insets=useSafeAreaInsets();
+  const scroll=useRef(null);
+  function revealInput(event){
+    const height=event.nativeEvent.layout.height;
+    const input=TextInput.State.currentlyFocusedInput();
+    const inner=scroll.current?.getInnerViewRef();
+    if(!input||!inner||!height)return;
+    input.measureLayout(inner,(_x,y,_w,h)=>{
+      if(input===TextInput.State.currentlyFocusedInput()){
+        scroll.current?.scrollTo({y:Math.max(0,y-Math.max(0,(height-h)/2)),animated:false});
+      }
+    },()=>{});
+  }
   const [scrollOn,setScrollOn]=useState(true);
   const scrollLock=useMemo(()=>({lock:()=>setScrollOn(false),unlock:()=>setScrollOn(true)}),[]);
   return <View style={[StyleSheet.absoluteFill,{zIndex:80,elevation:16}]} accessibilityViewIsModal>
     <Pressable style={[StyleSheet.absoluteFill,{backgroundColor:revealBackground?'transparent':'rgba(16,9,26,0.48)'}]}
       onPress={onClose} accessible={false} importantForAccessibility="no"/>
     <KeyboardAvoidingView pointerEvents="box-none" style={{flex:1,alignItems:'center',justifyContent:bottom?'flex-end':'center',padding:16}}
-      behavior={Platform.OS==='ios'?'padding':undefined}>
+      behavior="padding" keyboardVerticalOffset={insets.top}>
       <EntryMotion style={{width:'100%',maxWidth:470,maxHeight:'88%',flexShrink:1,borderRadius:24,padding:15,
         gap:12,backgroundColor:colors.paper,borderWidth:1,borderColor:colors.edge,boxShadow:dark?'0 16px 48px #10091A80':'0 16px 48px #291D3540'}}>
         <View style={styles.between}>
@@ -412,7 +429,7 @@ function FloatingPanel({title,onClose,children,footer,revealBackground=false,bot
             <X size={19} color={colors.plum}/>
           </Pressable>
         </View>
-        <ScrollView style={{flexGrow:0,flexShrink:1}} contentContainerStyle={{gap:10}} scrollEnabled={scrollOn}
+        <ScrollView ref={scroll} onLayout={revealInput} style={{flexGrow:0,flexShrink:1}} contentContainerStyle={{gap:10}} scrollEnabled={scrollOn}
           keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
           <ScrollLockContext.Provider value={scrollLock}>{children}</ScrollLockContext.Provider>
         </ScrollView>
@@ -1672,19 +1689,26 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
   }
 
   const totalWorkedMs=data.totals.reduce((acc,row)=>acc+row.ms,0);
-  const totalTodayGoalMin=data.goals.reduce((acc,g)=>acc+targetForDay(g,data.todayDow),0);
-  const totalTodayGoalMs=totalTodayGoalMin*60000;
-  const overallPct=totalTodayGoalMs>0?Math.min(100,Math.round((totalWorkedMs/totalTodayGoalMs)*100)):0;
-  const remainingTotalMs=Math.max(0,totalTodayGoalMs-totalWorkedMs);
+  // Takıldığım Sorular: aynı adlı PDF'ler "Kitap 1/2" ile ayırt edilir.
+  const sameNameCount={},sameNameIndex={};
+  {const seen={};for(const q of questionList){
+    if(sameNameIndex[q.bookId]!==undefined)continue;
+    seen[q.name]=(seen[q.name]||0)+1;sameNameIndex[q.bookId]=seen[q.name];
+  }
+  for(const q of questionList)sameNameCount[q.name]=Math.max(sameNameCount[q.name]||0,sameNameIndex[q.bookId]);}
+  const {minutes:totalTodayGoalMin,percent:overallPct,remainingMs:remainingTotalMs}=useMemo(
+    ()=>goalProgress(data.goals,data.detailedTotals,data.todayDow),[data]);
+  // Devam kartı yalnızca gerçekten açılmış (used > 0) en son kitabı gösterir; yoksa kart gizlenir.
+  const lastStudied=data.books.find(b=>(b.used||0)>0)||null;
   const todaySessionCount=data.detailedTotals.reduce((acc,row)=>acc+(row.count||0),0);
 
   const weeklyWorkedMs=data.weeklyTotals.reduce((acc,row)=>acc+row.ms,0);
-  const weeklyGoalMin=data.goals.reduce((acc,g)=>acc+weeklyTargetForGoal(g),0);
-  const weeklyPct=weeklyGoalMin>0?Math.min(100,Math.round((weeklyWorkedMs/(weeklyGoalMin*60000))*100)):0;
+  const {minutes:weeklyGoalMin,percent:weeklyPct}=useMemo(
+    ()=>goalProgress(data.goals,data.weeklyTotals),[data]);
 
   // Weekly 7-day total target minutes per weekday (Pzt -> Paz)
   const dayPlanTotals=useMemo(()=>DAYS.map(d=>{
-    const total=data.goals.reduce((sum,g)=>sum+targetForDay(g,d.idx),0);
+    const total=goalProgress(data.goals,[],d.idx).minutes;
     return {...d,totalMin:total,isToday:d.idx===data.todayDow};
   }),[data.goals,data.todayDow]);
 
@@ -1707,9 +1731,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
     for(const g of data.goals){
       const tMin=targetForDay(g,data.todayDow);
       if(tMin<=0)continue;
-      const worked=data.detailedTotals
-        .filter(row=>row.subject===g.subject&&(!g.tag||row.tag===g.tag))
-        .reduce((sum,row)=>sum+row.ms,0);
+      const worked=goalWork(g,data.detailedTotals);
       if(map[g.subject]===undefined)map[g.subject]=true;
       if(worked<tMin*60000)map[g.subject]=false;
     }
@@ -1724,23 +1746,17 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
         key,subject:g.subject,tag:g.tag||'',
         todayGoalMin:targetForDay(g,data.todayDow),
         weekGoalMin:weeklyTargetForGoal(g),
-        ms:0,weekMs:0,sessions:0,
-        days:parseDays(g.days,g.minutes)
+        ms:goalWork(g,data.detailedTotals)
       });
     }
     for(const t of data.detailedTotals){
       const key=`${t.subject}::${t.tag||''}`;
-      const existing=map.get(key);
-      if(existing){existing.ms+=t.ms;existing.sessions+=t.count||0;}
-      else map.set(key,{key,subject:t.subject,tag:t.tag||'',todayGoalMin:0,weekGoalMin:0,ms:t.ms,weekMs:0,sessions:t.count||0,days:[]});
-    }
-    for(const w of data.weeklyTotals){
-      const key=`${w.subject}::${w.tag||''}`;
-      const existing=map.get(key);
-      if(existing)existing.weekMs+=w.ms;
+      if(!map.has(key)&&!map.has(t.subject+'::')){
+        map.set(key,{key,subject:t.subject,tag:t.tag||'',todayGoalMin:0,weekGoalMin:0,ms:t.ms});
+      }
     }
     return [...map.values()].sort((a,b)=>(b.todayGoalMin>0?1:0)-(a.todayGoalMin>0?1:0)||b.ms-a.ms);
-  },[data.goals,data.detailedTotals,data.weeklyTotals,data.todayDow]);
+  },[data.goals,data.detailedTotals,data.todayDow]);
 
   function openDuriShelf(scope){
     haptic.pick();
@@ -1768,9 +1784,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
     const goalsToday=data.goals.flatMap(goal=>{
       const target=targetForDay(goal,data.todayDow);
       if(!target)return [];
-      const workedMs=data.detailedTotals
-        .filter(row=>row.subject===goal.subject&&(!goal.tag||row.tag===goal.tag))
-        .reduce((sum,row)=>sum+row.ms,0);
+      const workedMs=goalWork(goal,data.detailedTotals);
       return [{...goal,remainingMin:Math.max(0,Math.ceil((target*60000-workedMs)/60000))}];
     });
     if(goalsToday.length&&goalsToday.every(goal=>goal.remainingMin===0)){
@@ -2001,7 +2015,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
     </View>}
 
     </EntryMotion>
-    {wide&&<View style={ts.card}>
+    <View style={ts.card}>
       <View style={ts.between}>
         <View style={ts.row}>
           <Flame size={16} color={tc.streak} fill={tc.streak}/>
@@ -2012,13 +2026,13 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
       <View style={layout.weekStrip}>
         {dayPlanTotals.map(d=><View key={d.idx} style={[layout.weekDayBox,d.isToday&&layout.weekDayToday]}>
           <Text style={[layout.weekDayName,d.isToday&&{color:tc.plum}]}>{d.short}</Text>
-          <Text style={[layout.weekDayVal,d.isToday&&{color:tc.ink}]}>{d.totalMin>0?formatMinutes(d.totalMin):'—'}</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={[layout.weekDayVal,d.isToday&&{color:tc.ink}]}>{d.totalMin>0?formatMinutes(d.totalMin):'—'}</Text>
         </View>)}
       </View>
       <View style={ts.between}>
         <Text style={ts.meta}>{data.streak} günlük seri</Text>
       </View>
-    </View>}
+    </View>
   </View>;
 
   const progress=<View style={ts.section}>
@@ -2050,19 +2064,19 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
           </View>
           <Text style={ts.metric}>{formatDuration(totalWorkedMs)}</Text>
           <Text style={layout.heroSub}>
-            {totalTodayGoalMin>0?`Bugünkü hedef ${formatMinutes(totalTodayGoalMin)} · Kalan ${formatDuration(remainingTotalMs)}`:'Bugün için henüz hedef yok'}
+            {totalTodayGoalMin>0?`Bugünkü hedef ${formatMinutes(totalTodayGoalMin)} · Kalan ${formatRemaining(remainingTotalMs)}`:'Bugün için henüz hedef yok'}
           </Text>
           {exam&&<ExamCountLine name={exam.name} at={exam.at} style={layout.heroSub}/>}
-          <Text style={layout.heroSub}>Bu hafta: {formatDuration(weeklyWorkedMs)}{weeklyGoalMin>0?` / ${formatMinutes(weeklyGoalMin)} (%${weeklyPct})`:''} · {todaySessionCount} oturum</Text>
+          <Text style={layout.heroSub}>Bu hafta: {formatDuration(weeklyWorkedMs)}{weeklyGoalMin>0?` / ${formatMinutes(weeklyGoalMin)} (%${weeklyPct})`:''} · Bugün {todaySessionCount} oturum</Text>
         </View>
         <ProgressRing size={88} stroke={9} progress={totalTodayGoalMin>0?overallPct:0} label={totalTodayGoalMin>0?`%${overallPct}`:'Hazır'} sub={totalTodayGoalMin>0?'bugün':'hedef kur'}/>
       </View>
 
-      {data.books[0]&&<Pressable accessibilityRole="button" onPress={()=>openBook(data.books[0])} style={({pressed})=>[layout.resumeCard,pressed&&ts.pressed]}>
+      {lastStudied&&<Pressable accessibilityRole="button" onPress={()=>openBook(lastStudied)} style={({pressed})=>[layout.resumeCard,pressed&&ts.pressed]}>
         <View style={layout.resumeIcon}><Play size={14} color="#291D35" fill="#291D35"/></View>
         <View style={{flex:1,minWidth:0}}>
           <Text style={layout.resumeKicker}>Son çalıştığın kitaba devam et</Text>
-          <Text numberOfLines={1} style={layout.resumeTitle}>{data.books[0].name} · Sayfa {data.books[0].page}</Text>
+          <Text numberOfLines={1} style={layout.resumeTitle}>{lastStudied.name} · Sayfa {lastStudied.page}</Text>
         </View>
         <ArrowRight size={18} color="#291D35" strokeWidth={2.6}/>
       </Pressable>}
@@ -2106,7 +2120,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
         <View style={layout.goalGrid}>
           {visibleGoals.map(item=>{
             const goalMs=item.todayGoalMin*60000;
-            const pct=goalMs>0?Math.min(100,Math.round((item.ms/goalMs)*100)):0;
+            const pct=goalMs>0?Math.min(100,Math.floor(item.ms*100/goalMs)):0;
             const done=goalMs>0&&item.ms>=goalMs;
             const remMs=Math.max(0,goalMs-item.ms);
             const meta=subjectMeta(item.subject,dark);
@@ -2125,7 +2139,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
               {goalMs>0&&<View style={layout.detailTrack}><View style={[layout.detailFill,{width:pct+'%',backgroundColor:done?tc.emerald:meta.bar}]}/></View>}
               <View style={ts.between}>
                 <Text style={ts.meta}>Bugün: {formatDuration(item.ms)}</Text>
-                <Text style={ts.meta}>{goalMs>0?(done?formatMinutes(item.todayGoalMin):`Kalan ${formatDuration(remMs)}`):item.weekGoalMin>0?`Hafta: ${formatMinutes(item.weekGoalMin)}`:''}</Text>
+                <Text style={ts.meta}>{goalMs>0?(done?formatMinutes(item.todayGoalMin):`Kalan ${formatRemaining(remMs)}`):item.weekGoalMin>0?`Hafta: ${formatMinutes(item.weekGoalMin)}`:''}</Text>
               </View>
             </Pressable>;
           })}
@@ -2171,7 +2185,6 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
   </View>;
 
   if(reader){
-    const prevWorked=totalWorkedMs;
     const matchesReader=scope=>scope?.subject===reader.subject&&(!scope.tag||scope.tag===reader.tag);
     const pickedBreak=matchesReader(activeDuriBreak);
     const longBreak=matchesReader(latestToday)&&latestToday.id!==greetedDuriSession.current
@@ -2189,8 +2202,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
           setReader(null);setQuestionFocus(null);
           const next=dashboard();
           refresh(next);
-          const nextWorked=next.totals.reduce((acc,row)=>acc+row.ms,0);
-          if(totalTodayGoalMs>0&&prevWorked<totalTodayGoalMs&&nextWorked>=totalTodayGoalMs){
+          if(remainingTotalMs>0&&goalProgress(next.goals,next.detailedTotals,next.todayDow).percent===100){
             haptic.success();
           }
         }}/>
@@ -2315,11 +2327,11 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
 
         <View style={ts.card}>
           <View style={ts.row}><FolderOpen size={18} color={tc.plum}/><Text style={ts.field}>Ders</Text></View>
-          <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
+          <View style={[layout.filterRow,{flexWrap:'wrap'}]}>
             {subjects.map(v=><SubjectPill key={v} subject={v} title={v==='+'?(form==='goal'?'+ Alanı (Ortak)':'+ Sonra düzenle'):v} selected={!customSubject&&subject===v}
               onPress={()=>{Keyboard.dismiss();setCustomSubject(false);if(form==='goal'){if(subject!==v)loadGoal(v);}else{setSubject(v);if(v==='+')setTag('');}}}/>)}
             <Button title="Yeni ders" icon={Plus} hapticType="pick" selected={customSubject} onPress={()=>{setCustomSubject(true);if(form==='goal')loadGoal('');else{setSubject('');setTag('');}}}/>
-          </ScrollView>
+          </View>
           {customSubject&&<TextInput style={ts.input} accessibilityLabel="Yeni ders adı" placeholder="Yeni ders adı" placeholderTextColor={tc.muted} value={subject} onChangeText={setSubject} maxLength={60}/>}
         </View>
 
@@ -2602,7 +2614,8 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
                   Alert.alert('PDF’i sil',`"${optBook.name}" kitabını kitaplıktan kalıcı olarak silmek istiyor musun? (Çalışma sürelerin ve serin korunur.)`,[
                     {text:'Vazgeç',style:'cancel'},
                     {text:'Sil',style:'destructive',onPress:()=>{
-                      deleteBook(optBook.id);
+                      const removedReviews=deleteBook(optBook.id);
+                      for(const id of removedReviews)cancelNotification('review-'+id);
                       haptic.success();
                       setOptBook(null);
                       refresh(dashboard());
@@ -2701,7 +2714,8 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
                 <View style={{paddingHorizontal:8,paddingVertical:2,borderRadius:10,backgroundColor:tc.lavender}}>
                   <Text style={{color:tc.plum,fontSize:12,fontWeight:'800'}}>{`Sayfa ${q.page}`}</Text>
                 </View>
-                {q.subject&&q.subject!=='+'&&<Text numberOfLines={1} style={ts.meta}>{q.subject}</Text>}
+                <Text numberOfLines={1} style={ts.meta}>{q.subject==='+'||!q.subject?'+ Alanı':[q.subject,q.tag].filter(Boolean).join(' › ')}</Text>
+                {sameNameCount[q.name]>1&&<Text numberOfLines={1} style={ts.meta}>{`· Kitap ${sameNameIndex[q.bookId]}`}</Text>}
               </View>
             </View>
             <ChevronRight size={18} color={tc.muted}/>
@@ -2787,6 +2801,7 @@ export default function App(){
   const [theme,setTheme]=useState(()=>dashboard().settings?.theme==='dark'?'dark':'light');
   const [themeLibrary,setThemeLibrary]=useState(()=>readThemeLibrary(dashboard().settings));
   const themeLibraryRef=useRef(themeLibrary);
+  const appliedMode=useRef(theme);
   const [themeDraft,setThemeDraft]=useState(null);
   const [pendingInvite,setPendingInvite]=useState(null);
   const plus=usePlus();
@@ -2802,6 +2817,8 @@ export default function App(){
   const [opacity]=useState(()=>new Animated.Value(1));
   const screen=useRef(null);
   const transition=useRef(null);
+  // Geçiş sürerken gelen en son tema isteği kuyruğa alınır; geçiş bitince uygulanır (son dokunuş kazanır).
+  const pendingTheme=useRef(null),changeThemeRef=useRef(null);
 
   useEffect(()=>{
     let active=true;
@@ -2842,7 +2859,8 @@ export default function App(){
   const changeTheme=useCallback(async (nextMode,activeId)=>{
     const next=nextMode==='dark'?'dark':'light';
     const currentLibrary=themeLibraryRef.current;
-    if(transition.current||next===theme&&(activeId===undefined||activeId===currentLibrary.activeId))return;
+    if(transition.current){pendingTheme.current={nextMode,activeId};return;}
+    if(next===appliedMode.current&&(activeId===undefined||activeId===currentLibrary.activeId))return;
     let applied=false;
     function apply(){
       if(applied)return;
@@ -2852,15 +2870,15 @@ export default function App(){
       const id=latest.profiles.some(profile=>profile.id===selected)?selected:null;
       const library=id===latest.activeId?latest:{...latest,activeId:id};
       themeLibraryRef.current=library;
+      appliedMode.current=next;
       // Tüm uygulamanın yeniden çizimi "transition" olarak işaretlenir: düğme ve dokunuş geri bildirimi takılmaz.
       startTransition(()=>{
         setThemeLibrary(library);
         setTheme(next);
       });
-      // Ayar yazımı (senkron SQLite) tema değişiminin tam karesine denk gelmesin; yeni tema çizildikten sonra yazılır.
-      setTimeout(()=>saveSettings({theme:next,plusThemeLibrary:library}),350);
+      saveSettings({theme:next,plusThemeLibrary:library});
     }
-    if(next===theme){apply();return;}
+    if(next===appliedMode.current){apply();return;}
     const current={next,apply};
     transition.current=current;
     try{
@@ -2879,7 +2897,8 @@ export default function App(){
     }catch{
       if(transition.current===current)finishTransition(current);
     }
-  },[theme,opacity]);
+  },[opacity]);
+  changeThemeRef.current=changeTheme;
 
   function finishTransition(current){
     if(!current||transition.current!==current)return;
@@ -2888,6 +2907,9 @@ export default function App(){
     current.apply();
     setSnapshot(null);
     if(current.uri)releaseCapture(current.uri);
+    const queued=pendingTheme.current;
+    pendingTheme.current=null;
+    if(queued)changeThemeRef.current?.(queued.nextMode,queued.activeId);
   }
 
   useEffect(()=>{

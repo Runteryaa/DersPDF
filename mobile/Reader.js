@@ -12,8 +12,8 @@ import { TransferProgress } from './book-transfer';
 import QRCode from 'react-native-qrcode-svg';
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import {
-  addQuestion, bookmarksFor, cancelSession, checkpoint, checkpointAt, creditSession, fileFor, openQuestions, toggleBookmark,
-  readerState, restoreBookFile, saveInkRaw, savePage, saveRotations, saveSettings, solveQuestion, startSession,
+  addQuestion, bookmarksFor, cancelSession, checkpoint, checkpointAt, creditSession, extendSession, fileFor, openQuestions, toggleBookmark,
+  markBookUsed, readerState, restoreBookFile, saveInkRaw, savePage, saveRotations, saveSettings, solveQuestion, startSession,
   QUESTION_REASONS, logDuriEvent, addReviewTopic, activeReviewCount, listReviews, runningExamForBook
 } from './store';
 import { scheduleReview } from './notify';
@@ -31,7 +31,7 @@ import { READER_TOUR_SETTING, READER_TOUR_VERSION, ReaderTourOffer, ReaderTourOv
 import {
   ArrowLeft, ArrowUpRight, Bell, Bluetooth, Check, ChevronDown, ChevronLeft, ChevronRight,
   Circle, Clipboard, Columns2, Copy, Eraser, File as FileIcon, FileWarning, Highlighter,
-  Grip, Hand, HelpCircle, LayoutGrid, Minus, MousePointer, Move, Palette, PanelLeft, Pause, PenLine, PenTool, Pin, Play, QrCode, Trophy, Redo2,
+  Compass, Grip, Hand, HelpCircle, LayoutGrid, Minus, MousePointer, Move, Palette, PanelLeft, Pause, PenLine, PenTool, Pin, Play, QrCode, Trophy, Redo2,
   RotateCcw, RotateCw, Bookmark, Save, Scan, Share2, Shapes, SlidersHorizontal,
   Square, Strikethrough, Timer, Trash2, Type, Underline, Undo2, Wand2,
   X, ZoomIn, ZoomOut, Crop, NotebookPen, Repeat, Moon, Sun, History
@@ -319,7 +319,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   const inkSaveTimer=useRef(null),lastCheckpointRef=useRef(0);
   const [running,setRunning]=useState(false),[pauseReason,setPauseReason]=useState(null);
   const paused=!!pauseReason;
-  const [general,setGeneral]=useState(()=>book.subject==='+');
+  const [general,setGeneral]=useState(false);
   const [timerPinned,setTimerPinned]=useState(()=>settings.readerTimerPinned===true);
   const [showDeviceClock,setShowDeviceClock]=useState(()=>settings.readerDeviceClock===true);
   const [deviceTime,setDeviceTime]=useState(()=>new Date());
@@ -332,6 +332,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   const alarmConfig=useRef({minutes:alarmMinutes,autoPause:alarmAutoPause,target:alarmTarget});
   const [idlePrompt,setIdlePrompt]=useState(null),[pendingIdleMs,setPendingIdleMs]=useState(0),[idleCredited,setIdleCredited]=useState(false);
   const idleCreditPending=useRef(0);
+  const idleSegmentRef=useRef(null);
   const [autoBanner,setAutoBanner]=useState(false);
   const [duriCheckLine,setDuriCheckLine]=useState('');
   const [duriPause,setDuriPause]=useState(null);
@@ -395,7 +396,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
 
   function sessionScope(){
     const b=bookRef.current;
-    if(generalRef.current||b.subject==='+')return {subject:'Genel',tag:''};
+    if(generalRef.current)return {subject:'Genel',tag:''};
     return {subject:b.subject,tag:b.tag||''};
   }
 
@@ -420,12 +421,12 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   }
 
   function beginSession(backdateMs=0){
-    if(timer.current)return;
+    if(timer.current||!pageRef.current||error||!book.counts)return;
     const {subject,tag}=sessionScope();
     const resuming=pausedRef.current||backgroundBreakPending.current||duriBreakPending.current;
     timer.current=startSession(subject,tag,Date.now()-backdateMs,book.id);
     runningRef.current=true;pausedRef.current=null;idlePromptRef.current=null;lastActivityRef.current=Date.now();
-    idleCreditPending.current=0;
+    idleCreditPending.current=0;idleSegmentRef.current=null;
     setRunning(true);setPauseReason(null);setIdlePrompt(null);setPendingIdleMs(0);setIdleCredited(false);setAlarmReached(false);
     setSeconds(elapsedAt(Date.now()));
     if(resuming)greetDuriReturn('timerReturn');
@@ -455,7 +456,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   function endStudy(){
     finishSegment();
     accumulatedMsRef.current=0;
-    idleCreditPending.current=0;
+    idleCreditPending.current=0;idleSegmentRef.current=null;
     setSeconds(0);
     setPendingIdleMs(0);
     setIdleCredited(false);
@@ -508,7 +509,10 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     if(!duration)return;
     idleCreditPending.current=0;
     const {subject,tag}=sessionScope();
-    creditSession(subject,tag,duration,book.id);
+    // Aynı çalışma tek oturum olarak kalsın: kapanan satır uzatılır; satır yoksa yeni kayıt açılır.
+    if(idleSegmentRef.current!==null)extendSession(idleSegmentRef.current,duration);
+    else creditSession(subject,tag,duration,book.id);
+    idleSegmentRef.current=null;
     accumulatedMsRef.current+=duration;
     setSeconds(elapsedAt(Date.now()));setIdleCredited(true);setPendingIdleMs(0);
   }
@@ -555,13 +559,13 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
 
   function recoverWeb(){
     pdfSession.current=null;
+    persistAll(false);
     bumpLite();
     if(recoveries.current>=2){
       setError('Okuyucu PDF’yi yüklerken kapandı. Tekrar deneyebilirsin.');
       return;
     }
     recoveries.current++;
-    persistAll(false);
     setPage(0);
     setWebKey(k=>k+1);
   }
@@ -572,6 +576,16 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   }
 
   function leave(){releasePdf();persistAll(false);finishSegment();back();}
+
+  useEffect(()=>{
+    if(!error)return;
+    persistAll(false);
+    if(timer.current)finishSegment('error');
+    setOpenDropdown(null);
+    setMarkupOpen(false);
+    setSidebarOpen(false);
+    setPage(0);
+  },[error]);
 
   backAction.current=()=>{
     if(tour){finishTour();return true;}
@@ -640,6 +654,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
         const next=idlePromptRef.current-1;
         if(next<=0){
           const activeEnd=lastActivityRef.current;
+          idleSegmentRef.current=timer.current?.id??null;
           finishSegment('idle',activeEnd);
           idleCreditPending.current=idleMs;
           setPendingIdleMs(idleMs);setIdleCredited(false);
@@ -727,7 +742,8 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     command({type:'questions',list:openQuestions(book.id).map(q=>({id:q.id,page:q.page,nx:q.nx,ny:q.ny}))});
   }
   function solveCurrentQuestion(){
-    if(focusedQuestion)markSolved(focusedQuestion.id);
+    // Pin ile aynı akış: isteğe bağlı neden seçimi ve Vazgeç ile onay; yanlışlıkla tek dokunuşla çözülmez.
+    if(focusedQuestion){setSolveReason('');setPendingSolve({id:focusedQuestion.id,page:focusedQuestion.page});}
   }
   function confirmSolvePending(){
     if(!pendingSolve)return;
@@ -1059,7 +1075,11 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
       else if(m.item?.type==='note')setEditingNote({page:m.page,item:m.item,isNew:!!m.isNew});
     }
     if(m.type==='toolChanged')setActiveTool(m.tool||'select');
-    if(m.type==='docInfo')setDocInfo(m);
+    if(m.type==='documentRendered'||m.type==='docInfo'){
+      const session=pdfSession.current;
+      if(session&&!session.marked){markBookUsed(book.id);session.marked=true;}
+      if(m.type==='docInfo')setDocInfo(m);
+    }
     if(m.type==='searchResults')setSearchResults(m.results||[]);
     if(m.type==='thumb'){
       // Küçük resimler toplu işlenir: her biri için tüm okuyucuyu yeniden çizme.
@@ -1075,7 +1095,9 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     }
     if(m.type==='error'){
       if(!m.fatal&&pageRef.current)showInfo(m.message);
-      else setError(m.message);
+      else setError(/invalid pdf structure|invalid pdf format/i.test(m.message)
+        ?'PDF eksik veya bozuk olabilir. Dosyayı yeniden indirip kitaplığa eklemeyi dene.'
+        :m.message||'Belge okunamadı. Tekrar deneyebilirsin.');
     }
     if(m.type==='controls'){lastActivityRef.current=Date.now();setTools(v=>!v);setOpenDropdown(null);}
   }
@@ -1220,6 +1242,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
         <Text style={r.detail}>{error}</Text>
         {missingFile&&<Button title="PDF’yi yeniden seç" icon={FileIcon} primary style={{alignSelf:'center'}} disabled={choosingPdf} onPress={chooseMissingPdf}/>}
         {!missingFile&&<Button title="Tekrar dene" primary style={{alignSelf:'center'}} onPress={()=>{
+          persistAll(false);
           recoveries.current=0;setPage(0);setError('');setLoadAttempt(attempt=>attempt+1);setSource(null);
         }}/>}
       </View>:
@@ -1278,7 +1301,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
 
         <LiquidGlass style={r.rightCluster}>
           {toolBtn(Scan,'Görünüm, yakınlaştırma ve döndürme',openDropdown==='view',()=>setOpenDropdown(d=>d==='view'?null:'view'),{disabled:!page})}
-          {!!book.counts&&toolBtn(Timer,'Çalışma sayacı',openDropdown==='timer'||running||paused,()=>setOpenDropdown(d=>d==='timer'?null:'timer'),{badge:running||paused,target:'timer'})}
+          {!!book.counts&&toolBtn(Timer,'Çalışma sayacı',openDropdown==='timer'||running||paused,()=>setOpenDropdown(d=>d==='timer'?null:'timer'),{disabled:!page||!!error,badge:running||paused,target:'timer'})}
           {toolBtn(PenTool,'İşaretleme araç çubuğu',markupOpen,()=>{
             const next=!markupOpen;setMarkupOpen(next);setOpenDropdown(null);setTools(!next);
             // Kalem çubuğu açılınca çizim aracı kendiliğinden seçilir; ayrıca kalemi seçmeye gerek kalmaz.
@@ -1359,7 +1382,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
             [SlidersHorizontal,'Araç ayarları','Renk, kalınlık ve diğer seçenekler',false,()=>setOpenDropdown('props')],
             [Scan,'Görünüm','Yakınlaştırma, sığdırma ve döndürme',false,()=>setOpenDropdown('view')],
             ...(book.counts?[[Timer,'Sayaç','Çalışma süreni izle',false,()=>setOpenDropdown('timer')]]:[]),
-            [Hand,'Tur','Düğmelerin ne işe yaradığını gör',false,startTour],
+            [Compass,'Tur','Düğmelerin ne işe yaradığını gör',false,startTour],
           ]],
         ].map(([group,list])=><View key={group} style={r.toolGroup}>
           <Text style={r.toolGroupTitle}>{group}</Text>
@@ -1702,7 +1725,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
       </LiquidGlass>
     </View>}
 
-    {pendingSolve&&!sharing&&<View pointerEvents="box-none" style={[r.questionHost,{bottom:insets.bottom+64,left:insets.left+10,right:insets.right+90}]}>
+    {pendingSolve&&!sharing&&<View pointerEvents="box-none" style={[r.questionHost,{bottom:insets.bottom+(barVisible?84:64),left:insets.left+10,right:insets.right+90}]}>
       <LiquidGlass style={r.questionPill}>
         <View style={r.solveTop}>
           <HelpCircle size={16} color={c.apricot}/>
@@ -1725,7 +1748,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
       </LiquidGlass>
     </View>}
 
-    {focusedQuestion&&!pendingSolve&&page>0&&!sharing&&!tour&&<View pointerEvents="box-none" style={[r.questionHost,{bottom:insets.bottom+64,left:insets.left+10,right:insets.right+90}]}>
+    {focusedQuestion&&!pendingSolve&&page>0&&!sharing&&!tour&&<View pointerEvents="box-none" style={[r.questionHost,{bottom:insets.bottom+(barVisible?84:64),left:insets.left+10,right:insets.right+90}]}>
       <LiquidGlass style={r.questionPill}>
         <Pressable accessibilityRole="button" accessibilityLabel="Önceki takıldığın soru" disabled={questionFocus.index<=0}
           onPress={()=>stepQuestion(-1)} style={[r.questionNav,questionFocus.index<=0&&r.disabled]}>
@@ -1970,7 +1993,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
           </Pressable>
         </View>
         <View style={{paddingTop:dock?0:8}}>
-          <ExamPanel embedded plus={plusActive} onNeedPlus={closeExam} bookId={book.id} bookTitle={book.name}
+          <ExamPanel embedded plus={plusActive} onNeedPlus={closeExam} bookId={book.id} bookTitle={book.name} bookSubject={book.subject}
             onMode={setExamMode} maxListHeight={dock?dockList:Math.min(Math.round(height*0.3),5*44)}/>
         </View>
       </Animated.View>;

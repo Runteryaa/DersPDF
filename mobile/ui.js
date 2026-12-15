@@ -781,7 +781,7 @@ export function HeroArt(){
   const {c:tc}=useTheme();
   const id='wash'+useId().replace(/[^a-zA-Z0-9_-]/g,'');
   return <Svg pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" width="100%" height="100%" preserveAspectRatio="xMaxYMid slice" viewBox="0 0 380 180" style={StyleSheet.absoluteFill}>
-    <Defs><LinearGradient id={id} x1="0%" y1="100%" x2="100%" y2="0%"><Stop offset="0" stopColor={tc.heroFrom}/><Stop offset=".52" stopColor={tc.heroMid}/><Stop offset="1" stopColor={tc.heroTo}/></LinearGradient></Defs>
+    <Defs><LinearGradient id={id} x1="0%" y1="100%" x2="100%" y2="0%"><Stop offset="0" stopColor={tc.heroFrom}/><Stop offset="52%" stopColor={tc.heroMid}/><Stop offset="1" stopColor={tc.heroTo}/></LinearGradient></Defs>
     <Rect width="380" height="180" fill={`url(#${id})`}/>
     <Circle cx="330" cy="24" r="78" fill="#FFC59E" fillOpacity="0.16"/>
     {Array.from({length:12},(_,i)=><Path key={i} d={`M ${189+i*5} 194 Q ${266+i*5} 164 ${284+i*5} 83 T ${405+i*5} -14`} fill="none" stroke="#F3EEFA" strokeOpacity=".18" strokeWidth="1.1"/>)}

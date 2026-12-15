@@ -128,6 +128,52 @@ export function weeklyTargetForGoal(goalRow) {
   return arr.reduce((sum, m) => sum + m, 0);
 }
 
+export function goalWork(goal, totals) {
+  return totals.reduce((sum, row) => row.subject === goal.subject && (!goal.tag || row.tag === goal.tag)
+    ? sum + row.ms : sum, 0);
+}
+
+// A subject-wide goal includes its tags. Extra time in one subject cannot
+// complete another subject's goal, and overlapping targets count only once.
+export function goalProgress(goals, totals, day) {
+  const groups = new Map();
+  for (const goal of goals) {
+    const minutes = day == null ? weeklyTargetForGoal(goal) : targetForDay(goal, day);
+    if (!minutes) continue;
+    const left = Math.max(0, minutes * 60000 - goalWork(goal, totals));
+    const group = groups.get(goal.subject) || { all: 0, tags: 0, allLeft: 0, tagsLeft: 0 };
+    if (day == null) {
+      const days = parseDays(goal.days, goal.minutes);
+      if (goal.tag) {
+        group.tagDays ??= Array(7).fill(0);
+        days.forEach((value, i) => { group.tagDays[i] += value; });
+      } else {
+        group.allDays = days;
+        group.worked = goalWork(goal, totals);
+      }
+    }
+    if (goal.tag) {
+      group.tags += minutes;
+      group.tagsLeft += left;
+    } else {
+      group.all = minutes;
+      group.allLeft = left;
+    }
+    groups.set(goal.subject, group);
+  }
+  let minutes = 0, remainingMs = 0;
+  for (const g of groups.values()) {
+    // A Monday subject target and a Tuesday tag target don't overlap.
+    const target = g.allDays && g.tagDays
+      ? g.allDays.reduce((sum, value, i) => sum + Math.max(value, g.tagDays[i]), 0)
+      : Math.max(g.all, g.tags);
+    minutes += target;
+    remainingMs += Math.max(g.allDays ? target * 60000 - g.worked : g.allLeft, g.tagsLeft);
+  }
+  const percent = minutes ? Math.floor((minutes * 60000 - remainingMs) * 100 / (minutes * 60000)) : 0;
+  return { minutes, remainingMs, percent };
+}
+
 function weekStartMs(now = Date.now()) {
   const d = new Date(now);
   const diff = (d.getDay() + 6) % 7; // Monday = 0
@@ -137,25 +183,27 @@ function weekStartMs(now = Date.now()) {
 }
 
 function computeStreak(now = Date.now()) {
-  const rows = db.getAllSync('SELECT start, end FROM sessions WHERE end > start ORDER BY start DESC LIMIT 400');
-  const activeDays = new Set();
-  for (const r of rows) {
-    const d = new Date(r.start);
-    d.setHours(0, 0, 0, 0);
-    activeDays.add(+d);
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  let streak = 0, offset = 0, dayEnd = now;
+  function previousDay() {
+    dayEnd = +day;
+    day.setDate(day.getDate() - 1);
   }
-  const today = new Date(now);
-  today.setHours(0, 0, 0, 0);
-  let cursor = +today;
-  if (!activeDays.has(cursor)) {
-    cursor -= 86400000;
+  // Walk backwards until a whole day is missing. End times are exclusive.
+  for (;;) {
+    const rows = db.getAllSync('SELECT start, end FROM sessions WHERE end > start AND start < ? ORDER BY end DESC, id DESC LIMIT 100 OFFSET ?', now, offset);
+    for (const row of rows) {
+      if (!streak && row.end <= +day) previousDay();
+      if (row.end <= +day) return streak;
+      while (row.start < dayEnd) {
+        streak++;
+        previousDay();
+      }
+    }
+    if (rows.length < 100) return streak;
+    offset += rows.length;
   }
-  let streak = 0;
-  while (activeDays.has(cursor)) {
-    streak += 1;
-    cursor -= 86400000;
-  }
-  return streak;
 }
 
 export const fileFor = id => new File(Paths.document, id + '.pdf');
@@ -180,7 +228,7 @@ export function importBook(asset, subject, tag, counts, categorized = true) {
       rememberCategories(subject, tag);
       db.runSync(
         'INSERT INTO books (id,name,subject,tag,counts,used,categorized) VALUES (?,?,?,?,?,?,?)',
-        id, asset.name, subject, tag, +counts, Date.now(), +categorized
+        id, asset.name, subject, tag, +counts, 0, +categorized
       );
     });
   } catch (e) {
@@ -249,7 +297,8 @@ export const QUESTION_REASONS = [
 
 export function solveQuestion(id, reason = '') {
   const wasOpen = db.getFirstSync('SELECT solved FROM questions WHERE id=?', id)?.solved === 0;
-  if (wasOpen) awardPoints('q:' + id, 'question', 10);
+  if (!wasOpen) return;
+  awardPoints('q:' + id, 'question', 10);
   db.runSync('UPDATE questions SET solved=1, solved_at=?, reason=? WHERE id=?', Date.now(), reason || '', id);
   logDuriEvent('question_solved', { reason: reason || '' });
 }
@@ -272,12 +321,12 @@ export function logDuriEvent(kind, data = {}) {
 export function duriMemory() {
   const now = Date.now();
   const day = 86400000;
-  const last = db.getFirstSync('SELECT MAX(end) AS t FROM sessions')?.t || 0;
+  const last = db.getFirstSync('SELECT MAX(end) AS t FROM sessions WHERE end>start')?.t || 0;
   const weekAgo = now - 7 * day;
   const week = db.getAllSync('SELECT subject, SUM(end-start) AS ms FROM sessions WHERE end>? GROUP BY subject ORDER BY ms DESC', weekAgo);
-  const goalSubjects = db.getAllSync("SELECT DISTINCT subject FROM plan_goals WHERE subject<>'+' AND minutes>0").map(r => r.subject);
-  const recent = new Set(db.getAllSync('SELECT DISTINCT subject FROM sessions WHERE end>?', now - 3 * day).map(r => r.subject));
-  const neglected = goalSubjects.filter(s => !recent.has(s));
+  const neglected = db.getAllSync(`SELECT subject FROM sessions
+    WHERE end>start AND subject IN (SELECT subject FROM plan_goals WHERE subject<>'+' AND minutes>0)
+    GROUP BY subject HAVING MAX(end)<=?`, now - 3 * day).map(r => r.subject);
   const reasons = questionStats(weekAgo);
   const topReason = reasons.solved.filter(r => r.reason).sort((a, b) => b.n - a.n)[0] || null;
   const topBook = db.getFirstSync(
@@ -295,12 +344,20 @@ export function duriMemory() {
 
 export function deleteBook(id) {
   const row = db.getFirstSync('SELECT cover_uri FROM books WHERE id=?', id);
-  db.runSync('DELETE FROM questions WHERE book_id=?', id);
-  db.runSync('DELETE FROM books WHERE id=?', id);
+  const reviews = db.getAllSync('SELECT id FROM reviews WHERE book_id=?', id);
+  db.withTransactionSync(() => {
+    db.runSync('DELETE FROM questions WHERE book_id=?', id);
+    db.runSync('DELETE FROM reviews WHERE book_id=?', id);
+    db.runSync('DELETE FROM scratch WHERE book_id=?', id);
+    db.runSync('DELETE FROM prefs WHERE key=?', 'bm:' + id);
+    db.runSync("UPDATE exam_papers SET book_id='' WHERE book_id=?", id);
+    db.runSync('DELETE FROM books WHERE id=?', id);
+  });
   try { fileFor(id).delete(); } catch {}
   if (row?.cover_uri && String(row.cover_uri).startsWith('file://')) {
     try { new File(row.cover_uri).delete(); } catch {}
   }
+  return reviews.map(r => r.id);
 }
 
 export function bookAnnotationsState(id) {
@@ -316,15 +373,15 @@ export function dashboard() {
   const books = db.getAllSync("SELECT id,name,subject,tag,counts,page,used,COALESCE(categorized,1) AS categorized,COALESCE(cover_uri,'') AS cover_uri,COALESCE(cover_style,'pdf') AS cover_style,COALESCE(cover_page,1) AS cover_page FROM books ORDER BY used DESC");
   const goals = db.getAllSync('SELECT subject,tag,minutes,COALESCE(days,\'\') AS days,COALESCE(reminder_enabled,1) AS reminder_enabled,COALESCE(reminder_time,\'19:00\') AS reminder_time FROM plan_goals ORDER BY subject, tag');
   const totals = db.getAllSync(
-    'SELECT subject,SUM(MIN(end,?)-MAX(start,?)) AS ms FROM sessions WHERE end>? AND start<=? GROUP BY subject',
+    'SELECT subject,SUM(MIN(end,?)-MAX(start,?)) AS ms FROM sessions WHERE end>start AND end>? AND start<? GROUP BY subject',
     now, +midnight, +midnight, now
   );
   const detailedTotals = db.getAllSync(
-    'SELECT subject,COALESCE(tag,\'\') AS tag,SUM(MIN(end,?)-MAX(start,?)) AS ms,COUNT(*) AS count FROM sessions WHERE end>? AND start<=? GROUP BY subject,COALESCE(tag,\'\') ORDER BY ms DESC',
+    'SELECT subject,COALESCE(tag,\'\') AS tag,SUM(MIN(end,?)-MAX(start,?)) AS ms,COUNT(*) AS count FROM sessions WHERE end>start AND end>? AND start<? GROUP BY subject,COALESCE(tag,\'\') ORDER BY ms DESC',
     now, +midnight, +midnight, now
   );
   const weeklyTotals = db.getAllSync(
-    'SELECT subject,COALESCE(tag,\'\') AS tag,SUM(MIN(end,?)-MAX(start,?)) AS ms FROM sessions WHERE end>? AND start<=? GROUP BY subject,COALESCE(tag,\'\')',
+    'SELECT subject,COALESCE(tag,\'\') AS tag,SUM(MIN(end,?)-MAX(start,?)) AS ms FROM sessions WHERE end>start AND end>? AND start<? GROUP BY subject,COALESCE(tag,\'\')',
     now, wStart, wStart, now
   );
   const recentSessions = db.getAllSync(
@@ -342,9 +399,7 @@ export function dashboard() {
     if (!g.reminder_enabled) continue;
     const todayTarget = targetForDay(g, todayDow);
     if (todayTarget <= 0) continue;
-    const workedMs = detailedTotals
-      .filter(t => t.subject === g.subject && (!g.tag || t.tag === g.tag))
-      .reduce((sum, t) => sum + t.ms, 0);
+    const workedMs = goalWork(g, detailedTotals);
     const remainingMin = Math.max(0, todayTarget - Math.floor(workedMs / 60000));
     if (remainingMin > 0) {
       reminders.push({
@@ -379,8 +434,12 @@ export function dashboard() {
   };
 }
 
-export function readerState(id) {
+// Son çalışılan kitap yalnızca PDF gerçekten açıldığında güncellenir (bkz. markBookUsed).
+export function markBookUsed(id) {
   db.runSync('UPDATE books SET used=? WHERE id=?', Date.now(), id);
+}
+
+export function readerState(id) {
   return db.getFirstSync('SELECT page,ink,COALESCE(rotations,\'{}\') AS rotations FROM books WHERE id=?', id);
 }
 
@@ -462,6 +521,11 @@ export const checkpoint = id => db.runSync('UPDATE sessions SET end=? WHERE id=?
 export const checkpointAt = (id, endMs) => db.runSync('UPDATE sessions SET end=? WHERE id=?', endMs, id);
 export const cancelSession = id => db.runSync('DELETE FROM sessions WHERE id=?', id);
 
+// Hareketsizlikle kapanan oturum satırını, geri eklenen süre kadar uzatır (yeni satır açmaz).
+export function extendSession(id, durationMs) {
+  db.runSync('UPDATE sessions SET end=end+? WHERE id=?', Math.max(0, durationMs), id);
+}
+
 export function creditSession(subject, tag, durationMs, bookId = '') {
   const end = Date.now();
   const start = Math.max(0, end - Math.max(0, durationMs));
@@ -503,7 +567,7 @@ export function listReviews() {
 }
 
 export function activeReviewCount() {
-  return db.getFirstSync('SELECT COUNT(*) AS n FROM reviews WHERE done=0')?.n || 0;
+  return db.getFirstSync('SELECT COUNT(*) AS n FROM reviews r JOIN books b ON b.id=r.book_id WHERE r.done=0')?.n || 0;
 }
 
 // Tekrar yapıldı: bir sonraki aralığa geç. Son adımdan sonra konu tamamlanır.
@@ -627,10 +691,10 @@ export function recapData(sinceMs, untilMs = Date.now()) {
     total += ms;
     bySubject[s.subject] = (bySubject[s.subject] || 0) + ms;
     if (s.bookId) byBook[s.bookId] = (byBook[s.bookId] || 0) + ms;
-    days.add(new Date(a).toDateString());
     // Saat dağılımını oturum boyunca saatlik dilimlere böl
     let t = a;
     while (t < b) {
+      days.add(new Date(t).toDateString());
       const next = Math.min(b, new Date(new Date(t).setMinutes(60, 0, 0)).getTime() || b);
       byHour[new Date(t).getHours()] += next - t;
       t = next > t ? next : b;

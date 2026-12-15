@@ -193,7 +193,7 @@ function ExamClock({exam,compact,count,total,onExpire}){
   </View>;
 }
 
-export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',embedded=false,maxListHeight=ROW_H*5,onMode,resultsOnly=false}){
+export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',bookSubject='',embedded=false,maxListHeight=ROW_H*5,onMode,resultsOnly=false}){
   const {c:tc,s:ts}=useTheme();
   // Bu PDF'te devam eden bir deneme varsa ilk çizimden itibaren doğrudan optik formda başla (liste hiç görünmesin).
   const [initialRun]=useState(()=>bookId?listExams().find(e=>e.book_id===bookId&&e.status==='running')||null:null);
@@ -208,7 +208,9 @@ export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',embedded=false
   const [name,setName]=useState(bookTitle);
   const [timed,setTimed]=useState(true);
   const [minutes,setMinutes]=useState('40');
-  const [sections,setSections]=useState([{subject:'',count:''}]);
+  // Kitabın dersi biliniyorsa (+ Alanı değilse) Ders alanı hazır gelir.
+  const defaultSubject=bookSubject&&bookSubject!=='+'?bookSubject:'';
+  const [sections,setSections]=useState([{subject:defaultSubject,count:''}]);
 
   const finishing=useRef(false);
   const untimed=!!current&&!current.minutes;
@@ -252,7 +254,7 @@ export function ExamPanel({plus,onNeedPlus,bookId='',bookTitle='',embedded=false
     if(!key.length){Alert.alert('Soru yok','En az bir ders ve soru sayısı ekle.');return;}
     Keyboard.dismiss();haptic.success();
     const id=createExam({name:name.trim(),minutes:timed?mins:0,key,bookId});
-    setName(bookTitle);setSections([{subject:'',count:''}]);
+    setName(bookTitle);setSections([{subject:defaultSubject,count:''}]);
     refresh();
     open(getExam(id));
   }

@@ -11,7 +11,9 @@ const MONTHS=['Ocak','Şubat','Mart','Nisan','Mayıs','Haziran','Temmuz','Ağust
 
 function formatDur(ms){
   if(!ms||ms<=0)return '0 dk';
-  const min=Math.round(ms/60000),h=Math.floor(min/60),m=min%60;
+  // Ana ekrandaki formatDuration ile aynı kural: dakika aşağı yuvarlanır, 1 dk altı saniye gösterilir.
+  if(ms<60000)return Math.floor(ms/1000)+' sn';
+  const min=Math.floor(ms/60000),h=Math.floor(min/60),m=min%60;
   if(h>0&&m>0)return `${h} sa ${m} dk`;
   if(h>0)return `${h} sa`;
   return `${m} dk`;
