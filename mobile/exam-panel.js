@@ -1,7 +1,7 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import { Alert, FlatList, Keyboard, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { ArrowRight, Check, ChevronDown, FileText, ChevronLeft, ChevronRight, ChevronUp, Clock3, Lock, Plus, Trash2, Trophy } from 'lucide-react-native';
-import { Button, haptic, useTheme } from './ui';
+import { Button, EntryMotion, haptic, useTheme } from './ui';
 import {
   createExam, deleteExam, examSubjectStats, finishExam, getExam, listExams, nextExamName,
   examKeyPage, saveExamAnswers, saveExamKey, scoreExam, setExamKeyPage, startExam
@@ -83,10 +83,10 @@ function SubjectSheet({rows,values,onPick,disabled,embedded,subjects,active,onAc
 }
 
 // Gövde: gömülüyken içerik kadar yer kaplar (en fazla maxListHeight); değilken normal akış.
-function Frame({embedded,scroll,maxHeight,children}){
-  if(!embedded)return <View style={{gap:12}}>{children}</View>;
-  if(scroll)return <ScrollView style={{maxHeight}} contentContainerStyle={{gap:12,paddingBottom:12}} keyboardShouldPersistTaps="handled">{children}</ScrollView>;
-  return <View style={{gap:12}}>{children}</View>;
+function Frame({view,embedded,scroll,maxHeight,children}){
+  const body=<EntryMotion motionKey={view} style={{gap:12}}>{children}</EntryMotion>;
+  if(embedded&&scroll)return <ScrollView style={{maxHeight}} contentContainerStyle={{paddingBottom:12}} keyboardShouldPersistTaps="handled">{body}</ScrollView>;
+  return body;
 }
 
 function buildInsight(result,spent){
@@ -394,7 +394,7 @@ export function ExamPanel({plus,onNeedPlus,onGoPage,onPickKeyPage,bookId='',book
 
   const stats=useMemo(()=>examSubjectStats(),[exams]);
 
-  if(view==='create')return <Frame embedded={embedded} scroll={true} maxHeight={maxListHeight}>
+  if(view==='create')return <Frame view={view} embedded={embedded} scroll={true} maxHeight={maxListHeight}>
     <Button title="Geri" icon={ChevronLeft} quiet onPress={back}/>
     <TextInput style={ts.input} accessibilityLabel="Deneme adı" placeholder="Ad (örn. TYT Deneme 3, Mat. branş testi)" placeholderTextColor={tc.muted}
       value={name} onChangeText={setName} maxLength={40}/>
@@ -427,7 +427,7 @@ export function ExamPanel({plus,onNeedPlus,onGoPage,onPickKeyPage,bookId='',book
     <Button title="Denemeyi oluştur" icon={Check} primary onPress={create}/>
   </Frame>;
 
-  if(view==='ready'&&current)return <Frame embedded={embedded} scroll={true} maxHeight={maxListHeight}>
+  if(view==='ready'&&current)return <Frame view={view} embedded={embedded} scroll={true} maxHeight={maxListHeight}>
     <Button title="Geri" icon={ChevronLeft} quiet onPress={back}/>
     <Text style={ts.title}>{current.name}</Text>
     <Text style={ts.meta}>{current.key.length} soru · {current.minutes?`${current.minutes} dakika`:'süresiz'}</Text>
@@ -448,7 +448,7 @@ export function ExamPanel({plus,onNeedPlus,onGoPage,onPickKeyPage,bookId='',book
     <Button title="Puanla" icon={Trophy} primary onPress={score}/>
   </View>;
 
-  if(view==='run'&&current)return <Frame embedded={embedded} scroll={false}>
+  if(view==='run'&&current)return <Frame view={view} embedded={embedded} scroll={false}>
     <ExamClock exam={current} count={Object.keys(answers).length} total={current.key.length} onExpire={onExpire}/>
     <View style={{flexDirection:'row',justifyContent:'flex-end'}}>
       <Pressable accessibilityRole="button" accessibilityLabel={collapsed?'Optik formu aç':'Optik formu küçült'} onPress={()=>{haptic.tap();setCollapsed(v=>!v);}}
@@ -461,7 +461,7 @@ export function ExamPanel({plus,onNeedPlus,onGoPage,onPickKeyPage,bookId='',book
     <Button title="Sınavı bitir" icon={Check} primary onPress={()=>Alert.alert('Sınav bitsin mi?','Cevap anahtarı girişine geçeceksin.',[{text:'Devam et',style:'cancel'},{text:'Bitir',onPress:()=>{finishing.current=true;goKey(current);}}])}/>
   </Frame>;
 
-  if(view==='key'&&current)return <Frame embedded={embedded} scroll={false}>
+  if(view==='key'&&current)return <Frame view={view} embedded={embedded} scroll={false}>
     <Text style={ts.title}>Cevap anahtarı</Text>
     <Text style={ts.meta}>Kitapçıktaki doğru cevapları işaretle. Her dokunuş kaydedilir.</Text>
     {!!bookId&&!!onPickKeyPage&&<KeyPageField page={keyPage} canChange={false} onPick={()=>pickKeyPageInReader(changeKeyPage)} onGo={goKeyPage}/>}
@@ -469,7 +469,7 @@ export function ExamPanel({plus,onNeedPlus,onGoPage,onPickKeyPage,bookId='',book
     <Button title="Puanla" icon={Trophy} primary onPress={score}/>
   </Frame>;
 
-  if(view==='result'&&current&&current.result)return <Frame embedded={embedded} scroll={true} maxHeight={maxListHeight}>
+  if(view==='result'&&current&&current.result)return <Frame view={view} embedded={embedded} scroll={true} maxHeight={maxListHeight}>
     <Button title="Geri" icon={ChevronLeft} quiet onPress={back}/>
     <Text style={ts.title}>{current.name}</Text>
     <ResultCard result={current.result} spent={current.spent||0}/>
@@ -482,7 +482,7 @@ export function ExamPanel({plus,onNeedPlus,onGoPage,onPickKeyPage,bookId='',book
   const done=exams.filter(e=>e.status==='done');
   const shown=resultsOnly?done:exams;
   // Gömülü panelde liste kaydırılabilir ve ekran yüksekliğine sığar; alt kenardan taşmaz.
-  return <Frame embedded={embedded} scroll={true} maxHeight={Math.round(winHeight*0.6)}>
+  return <Frame view={view} embedded={embedded} scroll={true} maxHeight={Math.round(winHeight*0.6)}>
     {!resultsOnly&&<Button title="Yeni deneme" icon={Plus} primary onPress={()=>setView('create')}/>}
     {done.length>0&&plus&&<LastExamCard done={done}/>}
     {done.length>0&&plus&&<ExamTrend done={done}/>}

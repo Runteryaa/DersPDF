@@ -2,9 +2,8 @@ import React,{startTransition,useCallback,useEffect,useLayoutEffect,useMemo,useR
 import { Alert, Animated, AppState, Linking, BackHandler, Easing, Keyboard, PanResponder, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions, Vibration } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
-import { Asset } from 'expo-asset';
+import { loadReaderHtml,readPdfChunk,cacheThumbnail,missingThumbnails } from './reader-source';
 import { File, Paths } from 'expo-file-system';
-import { EncodingType, readAsStringAsync } from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as Picker from 'expo-document-picker';
 import { localShareLink } from './local-share';
@@ -17,7 +16,7 @@ import {
   logDuriEvent, addReviewTopic, activeReviewCount, listReviews, runningExamForBook
 } from './store';
 import { scheduleReview } from './notify';
-import { Button, Cover, LiquidGlass, SurfaceWash, c, haptic, s, useTheme } from './ui';
+import { Button, Cover, EntryMotion, LiquidGlass, SurfaceWash, c, haptic, s, useTheme } from './ui';
 import { DragSlider, DuriLoading, DuriSpeech, InkPreviewCard, VisualColorPicker } from './reader-widgets';
 import { duriLine, nextDuriVariant, rollEasterEgg } from './duri-dialogue';
 import {
@@ -119,7 +118,7 @@ function DraggableOverlay({children,preferredPosition,width,bounds,defaultPoint,
 }
 
 function MovableInkPanel({children,title,onClose,maxHeight,...dragProps}){
-  return <DraggableOverlay {...dragProps}>{handlers=><LiquidGlass style={[r.popCard,r.inkPopover,{maxHeight,minWidth:0}]}>
+  return <DraggableOverlay {...dragProps}>{handlers=><LiquidGlass enter="fade" style={[r.popCard,r.inkPopover,{maxHeight,minWidth:0}]}>
       <View style={r.panelHeading}>
         <View {...handlers} style={r.gripArea}>
           <Grip size={17} color="#E0C9EF"/>
@@ -174,26 +173,19 @@ function ExamChip({exam,onPress,style,textStyle,color}){
   </Pressable>;
 }
 
-// 2,5 MB'lık okuyucu sayfası her açılışta diskten okunmasın.
-let readerHtmlCache=null;
-async function loadReaderHtml(){
-  if(!readerHtmlCache)readerHtmlCache=(async()=>{
-    const asset=await Asset.fromModule(require('./pdf.reader')).downloadAsync();
-    return new File(asset.localUri).text();
-  })().catch(error=>{readerHtmlCache=null;throw error;});
-  return readerHtmlCache;
-}
-
 export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,plusActive=false,questionFocus=null,onQuestionStep,onQuestionSolved,settings={idleMinutes:5,responseSeconds:10,idleCheckEnabled:true,pencilQuickToggle:true}}){
   const {c:rc}=useTheme();
   const inkPageStr=useRef({}),pageSaveTimer=useRef(null),pageRef=useRef(0);
   const web=useRef(null), initial=useRef(null), annotationsRef=useRef({v:2,pages:{}}), rotationsRef=useRef({}), timer=useRef(null);
   const pdfSession=useRef(null),recoveries=useRef(0),recoveryResetTimer=useRef(null);
-  const thumbBuffer=useRef({}),thumbFlush=useRef(null);
-  const pillTimer=useRef(null), autoTimer=useRef(null), savedTimer=useRef(null), modeToastTimer=useRef(null), requestedThumbs=useRef(new Set());
+  const thumbCache=useRef(new Map()),thumbFlush=useRef(null);
+  const generation=useRef(0),leaving=useRef(false);
+  const pendingTools=useRef(null);
+  const pillTimer=useRef(null), autoTimer=useRef(null), savedTimer=useRef(null), modeToastTimer=useRef(null);
   const prevDrawToolRef=useRef('pen');
 
   const [webKey,setWebKey]=useState(0),[source,setSource]=useState(null),[page,setPage]=useState(0),[total,setTotal]=useState(0);
+  const [pagePainted,setPagePainted]=useState(false);
   const [error,setError]=useState('');
   const [missingFile,setMissingFile]=useState(false);
   const [loadAttempt,setLoadAttempt]=useState(0);
@@ -388,7 +380,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     onPanResponderRelease:(_event,{dx})=>{if(Math.abs(dx)>=32)pagerSwipe.current?.(dx<0?1:-1);},
   }),[]);
 
-  const command=m=>web.current?.injectJavaScript('window.command('+JSON.stringify(m)+');true;');
+  const command=m=>web.current?.injectJavaScript('window.command&&window.command('+JSON.stringify(m)+');true;');
   // Araç çubuğu kapalıyken (ya da kaydırma aracındayken) kalemle sürükleyince sayfa kayar.
   const penPanOn=!markupOpen||activeTool==='pan';
   useEffect(()=>{command({type:'penPan',enabled:penPanOn});},[penPanOn]);
@@ -552,6 +544,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   }
   function persistAll(showToast=false){
     flushInk();
+    flushTools();
     if(pageRef.current>0)savePage(book.id,pageRef.current);
     if(showToast){
       setSavedToast(true);
@@ -570,7 +563,20 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     }
   }
 
-  function recoverWeb(){
+  function resetThumbnails(){
+    clearTimeout(thumbFlush.current);
+    thumbFlush.current=null;
+    thumbCache.current.clear();
+    setThumbs({});
+    setSidebarOpen(false);
+  }
+
+  function recoverWeb(reason='load'){
+    if(leaving.current||webKey!==generation.current)return;
+    const session=pdfSession.current;
+    if(__DEV__)console.warn('PDF reader restarting',reason,session?.marked?'after first paint':'during open','lite',settingsRef.current?.readerLite||0);
+    generation.current++;
+    resetThumbnails();
     clearTimeout(recoveryResetTimer.current);
     pdfSession.current=null;
     persistAll(false);
@@ -580,16 +586,21 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
       return;
     }
     recoveries.current++;
+    setPagePainted(false);
     setPage(0);
-    setWebKey(k=>k+1);
+    setWebKey(generation.current);
   }
 
   function releasePdf(){
+    leaving.current=true;
     pdfSession.current=null;
     command({type:'dispose'});
   }
 
-  function leave(){releasePdf();persistAll(false);finishSegment();back();}
+  function leave(){
+    if(leaving.current)return;
+    persistAll(false);releasePdf();finishSegment();back();
+  }
 
   useEffect(()=>{
     if(!error)return;
@@ -637,7 +648,8 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
       let rawInk={};
       try{rawInk=JSON.parse(state.ink||'{}');}catch{}
       annotationsRef.current=normalizeAnnotations(rawInk);inkPageStr.current={};
-      rotationsRef.current=JSON.parse(state.rotations||'{}');
+      try{rotationsRef.current=JSON.parse(state.rotations||'{}')||{};}
+      catch{rotationsRef.current={};}
       if(!pdf.exists||!pdf.size)throw Error('PDF dosyası boş veya okunamıyor.');
       const html=await loadReaderHtml();
       if(!live)return;
@@ -698,6 +710,10 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     });
     const hw=BackHandler.addEventListener('hardwareBackPress',()=>backAction.current());
     return ()=>{
+      clearTimeout(thumbFlush.current);thumbCache.current.clear();
+      clearTimeout(infoToastTimer.current);clearTimeout(questionToastTimer.current);
+      clearTimeout(recoveryResetTimer.current);
+      flushTools();
       clearInterval(interval);clearTimeout(pillTimer.current);clearTimeout(autoTimer.current);clearTimeout(savedTimer.current);
       clearTimeout(modeToastTimer.current);clearTimeout(duriReturnTimer.current);
       clearTimeout(pageSaveTimer.current);
@@ -746,7 +762,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   }
 
   function stepQuestion(delta){
-    if(!questionFocus)return;
+    if(!questionFocus||leaving.current)return;
     const next=questionFocus.index+delta;
     if(next<0||next>=questionFocus.list.length)return;
     const item=questionFocus.list[next];
@@ -939,13 +955,21 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     modeToastTimer.current=setTimeout(()=>setModeToast(null),1900);
   }
 
+  function flushTools(){
+    if(!pendingTools.current)return;
+    clearTimeout(toolSaveTimer.current);
+    saveSettings({readerToolProps:pendingTools.current});
+    pendingTools.current=null;
+  }
+
   function updateToolProps(patch){
-    const next={...toolProps,...patch};
+    const next={...(pendingTools.current||toolProps),...patch};
+    pendingTools.current=next;
     setToolProps(next);
     command({type:'props',props:next});
     // Kaydırıcı sürüklenirken her adımda yazmamak için kısa bir gecikmeyle kaydet.
     clearTimeout(toolSaveTimer.current);
-    toolSaveTimer.current=setTimeout(()=>saveSettings({readerToolProps:next}),400);
+    toolSaveTimer.current=setTimeout(flushTools,400);
   }
 
   function applyView(nextMode=viewMode,nextFit=fitMode,nextZoom=zoomRef.current){
@@ -983,13 +1007,9 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
   async function readPdfBlock({request,offset,length,session}){
     const active=pdfSession.current;
     if(!active||active.id!==session||!Number.isSafeInteger(request)||request<=active.request)return;
-    if(!Number.isSafeInteger(offset)||offset<0||!Number.isInteger(length)||
-      length<1||length>262144||offset+length>active.length)return;
     active.request=request;
     try{
-      const data=await readAsStringAsync(fileFor(book.id).uri,{
-        encoding:EncodingType.Base64,position:offset,length
-      });
+      const data=await readPdfChunk(fileFor(book.id),active.length,offset,length);
       if(pdfSession.current!==active||active.request!==request)return;
       command({type:'pdfBlock',request,offset,data});
     }catch(error){
@@ -1026,8 +1046,10 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     else st.asked=true;
   }
   function message(event){
+    if(webKey!==generation.current)return;
     let m;
     try{m=JSON.parse(event.nativeEvent.data);}catch{return;}
+    if(!m||typeof m.type!=='string'||(leaving.current&&m.type!=='ink'))return;
     if(m.type==='ready'){
       // WebView yeniden başlarsa (ör. Android render süreci) açılıştaki sayfa ve çizimler değil,
       // şu anki sayfa ve çizimler yüklenmeli.
@@ -1041,7 +1063,8 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
       const focusZoom=target?.bookId===book.id?markZoom(target):null;
       if(focusZoom!==null){zoomRef.current=focusZoom;setZoom(focusZoom);}
       const focusMarkNow=target?.bookId===book.id?{page:target.page,nx:target.nx,ny:target.ny}:null;
-      command({...base,session:m.session,lite:settingsRef.current?.readerLite||0,page:start,...(focusZoom!==null?{zoom:focusZoom}:{}),focus:focusMarkNow,annotations:annotationsRef.current,rotations:rotationsRef.current,
+      const lite=(Platform.OS==='ios'&&recoveries.current>0)?2:settingsRef.current?.readerLite||0;
+      command({...base,session:m.session,lite,page:start,...(focusZoom!==null?{zoom:focusZoom}:{}),focus:focusMarkNow,annotations:annotationsRef.current,rotations:rotationsRef.current,
         questions:openQuestions(book.id).map(q=>({id:q.id,page:q.page,nx:q.nx,ny:q.ny}))});
       command({type:'props',props:toolProps});
       command({type:'penPan',enabled:penPanOn});
@@ -1104,7 +1127,11 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     if(m.type==='toolChanged')setActiveTool(m.tool||'select');
     if(m.type==='documentRendered'||m.type==='docInfo'){
       const session=pdfSession.current;
-      if(session&&!session.marked){markBookUsed(book.id);session.marked=true;}
+      if(session&&!session.marked){
+        markBookUsed(book.id);
+        session.marked=true;
+        setPagePainted(true);
+      }
       // Okuyucu 30 sn sorunsuz kalırsa çökme sayacı sıfırlanır; hemen çöküp yeniden başlayan bir döngü ise yine 2'de durur.
       clearTimeout(recoveryResetTimer.current);
       recoveryResetTimer.current=setTimeout(()=>{recoveries.current=0;},30000);
@@ -1113,12 +1140,12 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     if(m.type==='searchResults')setSearchResults(m.results||[]);
     if(m.type==='thumb'){
       // Küçük resimler toplu işlenir: her biri için tüm okuyucuyu yeniden çizme.
-      thumbBuffer.current[m.page]=m.uri;
+      const cache=thumbCache.current;
+      cacheThumbnail(cache,m.page,m.uri);
       if(!thumbFlush.current)thumbFlush.current=setTimeout(()=>{
         thumbFlush.current=null;
-        const batch=thumbBuffer.current;thumbBuffer.current={};
-        startTransition(()=>setThumbs(prev=>({...prev,...batch})));
-      },350);
+        startTransition(()=>setThumbs(Object.fromEntries(cache)));
+      },180);
     }
     if(m.type==='pageError'){
       if(m.page===pageRef.current)showInfo(`Sayfa ${m.page} görüntülenemedi.`);
@@ -1165,12 +1192,13 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     }
   }
 
-  const pageNumbers=useMemo(()=>Array.from({length:total},(_,i)=>i+1),[total]);
+  useEffect(()=>{
+    if(!sidebarOpen&&pdfSession.current)command({type:'thumbs',pages:[]});
+  },[sidebarOpen]);
+  const pageNumbers=useMemo(()=>sidebarOpen?Array.from({length:total},(_,i)=>i+1):[],[sidebarOpen,total]);
   const onViewableItemsChanged=useRef(({viewableItems})=>{
     if(!viewableItems?.length)return;
-    const batch=[];
-    for(const it of viewableItems){const n=it.item;if(n&&!requestedThumbs.current.has(n)){requestedThumbs.current.add(n);batch.push(n);}}
-    if(batch.length)web.current?.injectJavaScript('window.command('+JSON.stringify({type:'thumbs',pages:batch})+');true;');
+    command({type:'thumbs',pages:missingThumbnails(thumbCache.current,viewableItems)});
   }).current;
   const viewabilityConfig=useRef({itemVisiblePercentThreshold:20}).current;
 
@@ -1288,15 +1316,16 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
         {missingFile&&<Button title="PDF’yi yeniden seç" icon={FileIcon} primary style={{alignSelf:'center'}} disabled={choosingPdf} onPress={chooseMissingPdf}/>}
         {!missingFile&&<Button title="Tekrar dene" primary style={{alignSelf:'center'}} onPress={()=>{
           persistAll(false);
-          recoveries.current=0;setPage(0);setError('');setLoadAttempt(attempt=>attempt+1);setSource(null);
+          setWebKey(++generation.current);resetThumbnails();
+          recoveries.current=0;setPagePainted(false);setPage(0);setError('');setLoadAttempt(attempt=>attempt+1);setSource(null);
         }}/>}
       </View>:
       source?<WebView key={webKey} ref={web} source={source} originWhitelist={['*']} javaScriptEnabled onMessage={message}
         androidLayerType="hardware" textZoom={100} setSupportMultipleWindows={false} cacheEnabled
         contentInsetAdjustmentBehavior="never" setBuiltInZoomControls={false} setDisplayZoomControls={false} nestedScrollEnabled overScrollMode="never"
         onShouldStartLoadWithRequest={req=>req.url==='about:blank'||req.url.startsWith('data:text/html')} style={r.screen}
-        onRenderProcessGone={recoverWeb} onContentProcessDidTerminate={recoverWeb} onError={recoverWeb}/>:null}
-      {!error&&!page&&<View pointerEvents="none" style={r.feedback}>
+        onRenderProcessGone={()=>recoverWeb('render-process')} onContentProcessDidTerminate={()=>recoverWeb('web-content-process')} onError={()=>recoverWeb()}/>:null}
+      {!error&&!pagePainted&&<View pointerEvents="none" style={r.feedback}>
         <DuriLoading/>
       </View>}
     </View>
@@ -1310,7 +1339,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     {showTimer&&<DraggableOverlay preferredPosition={timerPosition} width={132} bounds={panelBounds} zIndex={28}
       defaultPoint={{x:panelBounds.right-132,y:timerTop}} onPositionChange={saveTimerPosition}>
       {handlers=>
-      <View style={r.timerChip}>
+      <EntryMotion from="fade" style={r.timerChip}>
         <View {...handlers} style={r.timerGrip}><Grip size={12} color="#9C8BAE"/></View>
         <View style={[r.timerDot,{backgroundColor:running?'#34D399':paused?'#FBBF24':'#7C6C92'}]}/>
         <Pressable accessibilityRole="button" accessibilityLabel={`Çalışma sayacı, ${clock}`}
@@ -1319,14 +1348,14 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
         </Pressable>
         {timerPinned&&toolBtn(running?Pause:Play,running?'Sayacı duraklat':paused?'Sayaca devam et':'Sayacı başlat',false,
           ()=>running?finishSegment('manual'):beginSession())}
-      </View>}
+      </EntryMotion>}
     </DraggableOverlay>}
     {showDeviceClock&&page>0&&!sharing&&<DraggableOverlay preferredPosition={clockPosition} width={100} bounds={panelBounds} zIndex={28}
       defaultPoint={{x:panelBounds.left,y:timerTop}} onPositionChange={saveClockPosition}>
-      {handlers=><View style={r.timerChip}>
+      {handlers=><EntryMotion from="fade" style={r.timerChip}>
         <View {...handlers} style={r.timerGrip}><Grip size={12} color="#9C8BAE"/></View>
         <Text style={r.timerText}>{deviceTime.toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'})}</Text>
-      </View>}
+      </EntryMotion>}
     </DraggableOverlay>}
 
     {/* TOP APPLE PREVIEW WINDOW BAR */}
@@ -1336,7 +1365,6 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
           {toolBtn(ArrowLeft,'Kitaplık',false,leave)}
           {toolBtn(PanelLeft,'Kenar çubuğu',sidebarOpen,()=>{
             setSidebarOpen(v=>!v);setOpenDropdown(null);
-            if(!sidebarOpen&&total>0)command({type:'thumbs',pages:Array.from({length:Math.min(12,total)},(_,i)=>i+1)});
           },{disabled:!page})}
           <View style={r.titleWrap}>
             <Text numberOfLines={1} style={r.name}>{book.name}</Text>
@@ -1378,7 +1406,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
           </View>
         </Pressable>;
 
-        return <View style={r.inkTray}>
+        return <EntryMotion from="fade" style={r.inkTray}>
           <View style={r.inkTrayRow}>
             <View {...handlers} style={r.widgetGrip}><Grip size={14} color="#C8AED9"/></View>
             {inkButton(PenLine,'Kalem','pen',toolProps.penColor==='#1f1b24'?'#D5CAE2':toolProps.penColor)}
@@ -1397,7 +1425,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
             {toolBtn(X,'Kalem çubuğunu kapat',false,()=>{setMarkupOpen(false);selectTool('select');setTools(true);},{ink:true})}
           </View>
           {splitInkTray&&<View style={[r.inkTrayRow,r.inkTraySecondRow]}>{inputModeControl}{historyAndTools}</View>}
-        </View>;
+        </EntryMotion>;
       }}
     </DraggableOverlay>}
 
@@ -1455,11 +1483,11 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
               <SlidersHorizontal size={15} color="#FAF5FF"/><Text style={r.shapeLbl}>Araç ayarları</Text>
             </Pressable>
           </View>
-          {customColor&&<VisualColorPicker onSave={hex=>{
+          {customColor&&<EntryMotion from="top"><VisualColorPicker onSave={hex=>{
             const updated=[hex,...customColors.filter(color=>color!==hex)].slice(0,12);
             saveSettings({readerCustomColors:updated});
             setCustomColors(updated);updateToolProps({[paletteField]:hex});setCustomColor(false);
-          }}/>}
+          }}/></EntryMotion>}
         </ScrollView>
     </MovableInkPanel>}
 
@@ -1565,7 +1593,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
 
     {/* VIEW, FIT, TWO-PAGE & ROTATE POPOVER */}
     {barVisible&&!sharing&&openDropdown==='view'&&<View style={[r.popoverPos,{top:insets.top+62,right:insets.right+12}]}>
-      <LiquidGlass style={[r.popCard,{width:288}]}>
+      <LiquidGlass enter="top" style={[r.popCard,{width:288}]}>
         <View style={s.between}>
           <Text style={r.popTitle}>Görünüm ve Sayfa</Text>
           <Pressable onPress={()=>setOpenDropdown(null)} style={r.popClose}><X size={14} color="#FAF5FF"/></Pressable>
@@ -1616,7 +1644,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
 
     {/* STUDY TIMER POPOVER */}
     {barVisible&&!sharing&&openDropdown==='timer'&&!!book.counts&&<View style={[r.popoverPos,{top:insets.top+62,right:insets.right+12}]}>
-      <LiquidGlass style={[r.popCard,{width:296,maxHeight:Math.max(146,height-insets.top-insets.bottom-76)}]}>
+      <LiquidGlass enter="top" style={[r.popCard,{width:296,maxHeight:Math.max(146,height-insets.top-insets.bottom-76)}]}>
         <View style={s.between}>
           <Text style={r.popTitle}>Çalışma Sayacı</Text>
           <Pressable ref={tref('miniTimer')} collapsable={false} accessibilityRole="button" accessibilityLabel="Sayacı ekrana sabitle" accessibilityState={{selected:timerPinned}}
@@ -1656,7 +1684,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
             {alarmMinutes>0&&<Text style={r.popMeta}>{alarmMinutes} dk</Text>}
             <ChevronDown size={13} color="#D8C7E6"/>
           </Pressable>
-          {timerDetails&&<View style={{gap:8}}>
+          {timerDetails&&<EntryMotion from="top" style={{gap:8}}>
             <View style={r.gridWrap}>
               {[5,15,25,45].map(minutes=><Pressable key={minutes} accessibilityRole="button" accessibilityState={{selected:nextAlarmMinutes===minutes}}
                 onPress={()=>setAlarmDraft(String(minutes))} style={[r.segBtn,nextAlarmMinutes===minutes&&r.segBtnActive]}>
@@ -1681,7 +1709,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
             {alarmMinutes>0&&<Pressable accessibilityRole="button" onPress={()=>changeStudyAlarm(0)} style={r.shapeTile}>
               <Text style={r.shapeLbl}>Alarmı kapat</Text>
             </Pressable>}
-          </View>}
+          </EntryMotion>}
           <View style={r.popRow}>
             <Text style={[r.popLabel,{flex:1}]}>Cihaz saatini göster</Text>
             <Switch accessibilityLabel="Cihaz saatini göster" value={showDeviceClock}
@@ -1722,7 +1750,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     </DraggableOverlay>}
 
     {qrLink&&!sharing&&<View pointerEvents="box-none" style={[r.questionHost,{bottom:insets.bottom+64,left:insets.left+10,right:insets.right+90}]}>
-      <LiquidGlass style={r.questionPill}>
+      <LiquidGlass enter="bottom" style={r.questionPill}>
         <View style={r.solveTop}>
           <QrCode size={16} color={c.apricot}/>
           <Text numberOfLines={2} style={[r.bannerTitle,{flex:1}]}>{`Çözüm bağlantısı: ${qrLink.host}`}</Text>
@@ -1737,7 +1765,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     </View>}
 
     {attemptInfo&&!pendingSolve&&!cropInfo&&!sharing&&<View pointerEvents="box-none" style={[r.questionHost,{bottom:insets.bottom+64,left:insets.left+10,right:insets.right+90}]}>
-      <LiquidGlass style={r.questionPill}>
+      <LiquidGlass enter="bottom" style={r.questionPill}>
         <View style={r.solveTop}>
           <History size={16} color={c.apricot}/>
           <Text numberOfLines={1} style={[r.bannerTitle,{flex:1}]}>{`Deneme ${attemptInfo.index+1} / ${attemptInfo.count} · Sayfa ${attemptInfo.page}`}</Text>
@@ -1757,7 +1785,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     </View>}
 
     {cropInfo&&!sharing&&<View pointerEvents="box-none" style={[r.questionHost,{bottom:insets.bottom+64,left:insets.left+10,right:insets.right+90}]}>
-      <LiquidGlass style={r.questionPill}>
+      <LiquidGlass enter="bottom" style={r.questionPill}>
         <View style={r.solveTop}>
           <Crop size={16} color={c.apricot}/>
           <Text numberOfLines={2} style={[r.bannerTitle,{flex:1}]}>Bu bölgeyi paylaş</Text>
@@ -1775,7 +1803,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     </View>}
 
     {pendingSolve&&!sharing&&<View pointerEvents="box-none" style={[r.questionHost,{bottom:insets.bottom+(barVisible?84:64),left:insets.left+10,right:insets.right+90}]}>
-      <LiquidGlass style={r.questionPill}>
+      <LiquidGlass enter="bottom" style={r.questionPill}>
         <View style={r.solveTop}>
           <HelpCircle size={16} color={c.apricot}/>
           <Text numberOfLines={2} style={[r.bannerTitle,{flex:1}]}>Bu soru çözüldü mü?</Text>
@@ -1789,7 +1817,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     </View>}
 
     {keyPick&&!sharing&&<View pointerEvents="box-none" style={[r.questionHost,{top:insets.top+(topBarVisible?66:14),left:insets.left+12,right:insets.right+12}]}>
-      <LiquidGlass style={r.questionPill}>
+      <LiquidGlass enter="bottom" style={r.questionPill}>
         <View style={r.solveTop}>
           <FileIcon size={16} color={c.apricot}/>
           <Text numberOfLines={2} style={[r.bannerTitle,{flex:1}]}>Cevap anahtarı sayfasını seç</Text>
@@ -1804,15 +1832,15 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     </View>}
 
     {focusedQuestion&&!pendingSolve&&page>0&&!sharing&&!tour&&<View pointerEvents="box-none" style={[r.questionHost,{bottom:insets.bottom+(barVisible?84:64),left:insets.left+10,right:insets.right+90}]}>
-      <LiquidGlass style={r.questionPill}>
+      <LiquidGlass enter="bottom" style={r.questionPill}>
         <Pressable accessibilityRole="button" accessibilityLabel="Önceki takıldığın soru" disabled={questionFocus.index<=0}
           onPress={()=>stepQuestion(-1)} style={[r.questionNav,questionFocus.index<=0&&r.disabled]}>
           <ChevronLeft size={18} color="#FAF5FF"/>
         </Pressable>
-        <View style={r.questionMid}>
+        <EntryMotion onChangeOnly motionKey={questionFocus.index} style={r.questionMid}>
           <Text numberOfLines={1} style={r.questionTitle}>{questionFocus.index+1} / {questionFocus.list.length}</Text>
           <Text numberOfLines={1} style={r.bannerSub}>{focusedQuestion.name} · sayfa {focusedQuestion.page}</Text>
-        </View>
+        </EntryMotion>
         <Pressable accessibilityRole="button" accessibilityLabel="Sonraki takıldığın soru" disabled={questionFocus.index>=questionFocus.list.length-1}
           onPress={()=>stepQuestion(1)} style={[r.questionNav,questionFocus.index>=questionFocus.list.length-1&&r.disabled]}>
           <ChevronRight size={18} color="#FAF5FF"/>
@@ -1825,16 +1853,16 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
 
     {/* Saved / mode switch / study alarm and selection banners */}
     {!sharing&&(alarmReached||savedToast||questionToast||!!infoToast||modeToast||sketchCandidate||textSel||selectedInfo.item||selectedInfo.group||placementHint)&&<View pointerEvents="box-none" style={[r.bannerHost,{bottom:insets.bottom+58,left:insets.left+12,right:insets.right+12}]}>
-      {savedToast&&<LiquidGlass pointerEvents="none" style={r.toastPill}><Check size={15} color={c.apricot}/><Text style={r.bannerTitle}>Tüm değişiklikler kaydedildi</Text></LiquidGlass>}
-      {!!infoToast&&<LiquidGlass pointerEvents="none" style={r.toastPill}><Text style={r.bannerTitle}>{infoToast}</Text></LiquidGlass>}
-      {questionToast&&<LiquidGlass pointerEvents="none" style={r.toastPill}><HelpCircle size={15} color={c.apricot}/><Text style={r.bannerTitle}>Takıldım işaretlendi</Text></LiquidGlass>}
-      {placementHint&&!openDropdown&&!editingNote&&!editingText&&<LiquidGlass style={r.toastPill}>
+      {savedToast&&<LiquidGlass enter="bottom" pointerEvents="none" style={r.toastPill}><Check size={15} color={c.apricot}/><Text style={r.bannerTitle}>Tüm değişiklikler kaydedildi</Text></LiquidGlass>}
+      {!!infoToast&&<LiquidGlass enter="bottom" pointerEvents="none" style={r.toastPill}><Text style={r.bannerTitle}>{infoToast}</Text></LiquidGlass>}
+      {questionToast&&<LiquidGlass enter="bottom" pointerEvents="none" style={r.toastPill}><HelpCircle size={15} color={c.apricot}/><Text style={r.bannerTitle}>Takıldım işaretlendi</Text></LiquidGlass>}
+      {placementHint&&!openDropdown&&!editingNote&&!editingText&&<LiquidGlass enter="bottom" style={r.toastPill}>
         <Text style={r.bannerSub}>{activeTool==='freeform'?'Serbest şekli çizmek için sürükle.':placementHint}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="Yerleştirmeyi iptal et" onPress={()=>selectTool('select')} style={r.popClose}>
           <X size={13} color="#FAF5FF"/>
         </Pressable>
       </LiquidGlass>}
-      {!!modeToast&&<LiquidGlass pointerEvents="none" style={r.toastPill}>
+      {!!modeToast&&<LiquidGlass enter="bottom" pointerEvents="none" style={r.toastPill}>
         {modeToast==='finger'?<Hand size={15} color={c.apricot}/>:modeToast==='pan'?<Move size={15} color="#7DD3FC"/>:<PenTool size={15} color="#7DD3FC"/>}
         <Text style={r.bannerTitle}>
           {modeToast==='finger'
@@ -1845,7 +1873,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
         </Text>
       </LiquidGlass>}
 
-      {alarmReached&&<LiquidGlass style={r.smartBanner}>
+      {alarmReached&&<LiquidGlass enter="bottom" style={r.smartBanner}>
         <Bell size={19} color={c.apricot}/>
         <View style={{flex:1}}><Text style={r.bannerTitle}>Alarm süresi doldu</Text>
           <Text style={r.bannerSub}>{pauseReason==='alarm'?'Sayaç duraklatıldı.':'Sayaç çalışmaya devam ediyor.'}</Text></View>
@@ -1853,7 +1881,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
         <Pressable accessibilityRole="button" onPress={()=>setAlarmReached(false)} style={r.bannerGhost}><Text style={r.bannerGhostText}>Kapat</Text></Pressable>
       </LiquidGlass>}
 
-      {sketchCandidate&&<LiquidGlass style={r.smartBanner}>
+      {sketchCandidate&&<LiquidGlass enter="bottom" style={r.smartBanner}>
         <View style={{flex:1}}><Text style={r.bannerTitle}>Eskiz tanındı</Text><Text style={r.bannerSub}>İstersen düzgün geometrik şekle dönüştür.</Text></View>
         <View style={s.row}>
           <Pressable onPress={()=>{command({type:'acceptSketch',...sketchCandidate});setSketchCandidate(null);}} style={r.bannerCta}><Text style={r.bannerCtaText}>Dönüştür</Text></Pressable>
@@ -1861,7 +1889,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
         </View>
       </LiquidGlass>}
 
-      {textSel&&<LiquidGlass style={r.smartBanner}>
+      {textSel&&<LiquidGlass enter="bottom" style={r.smartBanner}>
         <Text numberOfLines={1} style={[r.bannerTitle,{flex:1}]}>“{textSel.text}”</Text>
         <View style={s.row}>
           <Pressable onPress={()=>{command({type:'applyTextMarkup',kind:'highlighter',...textSel});setTextSel(null);}} style={r.bannerCta}><Text style={r.bannerCtaText}>Vurgula</Text></Pressable>
@@ -1870,7 +1898,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
         </View>
       </LiquidGlass>}
 
-      {(selectedInfo.item||selectedInfo.group)&&<LiquidGlass style={r.smartBanner}>
+      {(selectedInfo.item||selectedInfo.group)&&<LiquidGlass enter="bottom" style={r.smartBanner}>
         <Text style={[r.bannerTitle,{marginRight:6}]}>{selectedInfo.item?'Seçili öğe':(selectedInfo.group?.count||0)+' öğe seçili'}</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.row}>
           {selectedInfo.item&&(selectedInfo.item.type==='textbox'||selectedInfo.item.type==='note')&&<Pressable onPress={()=>{
@@ -1889,7 +1917,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
 
     {/* SELECTED OBJECT PROPERTIES POPOVER */}
     {!sharing&&openDropdown==='selProps'&&selectedInfo.item&&<View style={[r.popoverPos,{bottom:insets.bottom+116,right:insets.right+12}]}>
-      <LiquidGlass style={[r.popCard,{width:288}]}>
+      <LiquidGlass enter="bottom" style={[r.popCard,{width:288}]}>
         <View style={s.between}>
           <Text style={r.popTitle}>Öğe Özellikleri</Text>
           <Pressable onPress={()=>setOpenDropdown(null)} style={r.popClose}><X size={14} color="#FAF5FF"/></Pressable>
@@ -1965,7 +1993,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
     </Animated.View>
 
     {barVisible&&!sharing&&openDropdown==='jump'&&<View style={[r.popoverPos,{bottom:Math.max(insets.bottom,keyboardInset)+60,alignSelf:'center'}]}>
-      <LiquidGlass style={[r.popCard,{width:220}]}>
+      <LiquidGlass enter="bottom" style={[r.popCard,{width:220}]}>
         <Text style={r.popTitle}>Hızlı sayfaya git</Text>
         <View style={r.popRow}>
           <TextInput accessibilityLabel="Sayfa numarası" style={r.hexInput} keyboardType="number-pad"
@@ -2070,7 +2098,7 @@ export default function Reader({book,back,returningFromDuriBreak,onDuriReturn,pl
             <View style={s.row}>{[true,false].map(v=><Button key={String(v)} selected={marked===v} icon={v?PenLine:FileIcon} title={v?'Çizimlerimle':'Temiz Kopya'} disabled={busy} onPress={()=>{setMarked(v);setLink('');}}/>)}</View>
           </View>
           {shareProgress&&<TransferProgress upload {...shareProgress}/>}
-          {!!link&&<View style={r.qrCard}><View style={r.qrCode}><QRCode value={link} size={160} quietZone={12}/></View><Text style={[s.meta,r.center]}>Aynı Wi-Fi ağındaki arkadaşın Expo Go ile açabilir.</Text></View>}
+          {!!link&&<EntryMotion style={r.qrCard}><View style={r.qrCode}><QRCode value={link} size={160} quietZone={12}/></View><Text style={[s.meta,r.center]}>Aynı Wi-Fi ağındaki arkadaşın Expo Go ile açabilir.</Text></EntryMotion>}
           <View style={r.shareActions}>
             <Button title={busy?'Hazırlanıyor…':'QR ile paylaş'} icon={QrCode} primary disabled={busy||!page} onPress={()=>share(true)}/>
             <Button title={busy?'Hazırlanıyor…':'PDF olarak gönder'} icon={Share2} disabled={busy||!page} onPress={()=>share(false)}/>

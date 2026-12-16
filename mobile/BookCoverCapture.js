@@ -1,55 +1,9 @@
 import React,{useEffect,useRef,useState} from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
-import { Asset } from 'expo-asset';
+import { loadReaderHtml,readPdfChunk } from './reader-source';
 import { File, Paths } from 'expo-file-system';
 import { fileFor } from './store';
-
-let cachedHdCoverHtmlPromise=null;
-async function getCoverRendererHtml(){
-  if(!cachedHdCoverHtmlPromise){
-    cachedHdCoverHtmlPromise=(async()=>{
-      const asset=await Asset.fromModule(require('./pdf.reader')).downloadAsync();
-      const rawHtml=await new File(asset.localUri).text();
-      const modMatch=rawHtml.match(/import\('(data:text\/javascript;base64,[^']+)'\)/);
-      const wrkMatch=rawHtml.match(/workerSrc='(data:text\/javascript;base64,[^']+)'/);
-      if(!modMatch||!wrkMatch)throw Error('pdfjs_bundle_missing');
-      const modUrl=modMatch[1],wrkUrl=wrkMatch[1];
-      return `<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="margin:0;background:#fff"><script type="module">
-const send=(type,p={})=>window.ReactNativeWebView.postMessage(JSON.stringify({type,...p}));
-try{
-  const pdfjs=await import('${modUrl}');
-  pdfjs.GlobalWorkerOptions.workerSrc='${wrkUrl}';
-  window.renderCover=async function({data,page}){
-    try{
-      const raw=atob(data),bytes=new Uint8Array(raw.length);
-      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
-      const doc=await pdfjs.getDocument({data:bytes,disableAutoFetch:true,disableStream:true}).promise;
-      const total=doc.numPages||1;
-      const target=Math.max(1,Math.min(Number(page)||1,total));
-      const p=await doc.getPage(target);
-      const rot=(p.rotate+360)%360;
-      const base=p.getViewport({scale:1,rotation:rot});
-      const scale=680/Math.max(1,base.width);
-      const view=p.getViewport({scale,rotation:rot});
-      const c=document.createElement('canvas');
-      c.width=Math.ceil(view.width);
-      c.height=Math.ceil(view.height);
-      const ctx=c.getContext('2d',{alpha:false});
-      ctx.fillStyle='#FFFFFF';
-      ctx.fillRect(0,0,c.width,c.height);
-      await p.render({canvasContext:ctx,viewport:view}).promise;
-      send('thumb',{page:target,total,uri:c.toDataURL('image/jpeg',0.90)});
-      try{await doc.destroy();}catch{}
-    }catch(e){send('error',{message:e?.message||'cover_render_failed'});}
-  };
-  send('ready');
-}catch(e){send('error',{message:e?.message||'pdfjs_init_failed'});}
-</script></body></html>`;
-    })().catch(e=>{cachedHdCoverHtmlPromise=null;throw e;});
-  }
-  return cachedHdCoverHtmlPromise;
-}
 
 const B64='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 function base64ToBytes(b64){
@@ -72,17 +26,19 @@ function base64ToBytes(b64){
   return out;
 }
 
-export function BookCoverCapture({job,onCaptured,onFailed}){
+export function BookCoverCapture(props){
+  return props.job?<CoverJob key={props.job.key} {...props}/>:null;
+}
+
+function CoverJob({job,onCaptured,onFailed}){
   const webRef=useRef(null);
-  const payloadRef=useRef(null);
+  const session=useRef(null);
   const settledRef=useRef(false);
   const [source,setSource]=useState(null);
 
   useEffect(()=>{
-    if(!job){setSource(null);return;}
     let alive=true;
     settledRef.current=false;
-    setSource(null);
 
     const timer=setTimeout(()=>{
       if(alive&&!settledRef.current){
@@ -94,9 +50,12 @@ export function BookCoverCapture({job,onCaptured,onFailed}){
     // A quick return to the library should not start another PDF read during a book switch.
     const start=setTimeout(async()=>{
       try{
-        const [html,data]=await Promise.all([getCoverRendererHtml(),fileFor(job.bookId).base64()]);
-        if(!alive)return;
-        payloadRef.current={data,page:Math.max(1,Number(job.page)||1)};
+        const file=fileFor(job.bookId);
+        const length=file.size;
+        if(!length)throw Error('PDF okunamadı.');
+        const html=await loadReaderHtml();
+        if(!alive||settledRef.current)return;
+        session.current={file,length,id:null,request:0};
         setSource({html});
       }catch(e){
         if(alive&&!settledRef.current){
@@ -106,22 +65,43 @@ export function BookCoverCapture({job,onCaptured,onFailed}){
       }
     },job.manual?0:700);
 
-    return ()=>{alive=false;clearTimeout(start);clearTimeout(timer);payloadRef.current=null;};
+    return ()=>{alive=false;clearTimeout(start);clearTimeout(timer);session.current=null;settledRef.current=true;};
   },[job?.key]);
 
-  function onMessage(event){
+  function fail(reason){
+    if(settledRef.current)return;
+    settledRef.current=true;
+    onFailed?.(job.bookId,reason);
+  }
+
+  async function onMessage(event){
     if(!job||settledRef.current)return;
     let m;
     try{m=JSON.parse(event.nativeEvent.data);}catch{return;}
-    if(m.type==='ready'&&payloadRef.current){
-      webRef.current?.injectJavaScript('window.renderCover&&window.renderCover('+JSON.stringify(payloadRef.current)+');true;');
+    const active=session.current;
+    if(!active||!m)return;
+    const send=value=>webRef.current?.injectJavaScript('window.command('+JSON.stringify(value)+');true;');
+    if(m.type==='ready'&&m.session&&!active.id){
+      active.id=m.session;
+      send({type:'cover',session:m.session,length:active.length,page:job.page});
       return;
     }
-    if(m.type==='thumb'&&m.uri){
+    if(m.type==='pdfBlock'&&m.session===active.id){
+      const {request,offset,length}=m;
+      if(!Number.isSafeInteger(request)||request<=active.request)return;
+      active.request=request;
+      try{
+        const data=await readPdfChunk(active.file,active.length,offset,length);
+        if(active===session.current&&!settledRef.current&&active.request===request)
+          send({type:'pdfBlock',request,offset,data});
+      }catch{fail('read_error');}
+      return;
+    }
+    if(m.type==='cover'&&m.uri){
       settledRef.current=true;
       const targetPage=Math.max(1,Number(m.page)||job.page||1);
       const totalPages=Math.max(1,Number(m.total)||targetPage);
-      let savedUri=m.uri;
+      let savedUri;
       try{
         const comma=m.uri.indexOf(',');
         if(comma>0){
@@ -130,8 +110,9 @@ export function BookCoverCapture({job,onCaptured,onFailed}){
           file.writeSync(bytes);
           savedUri=file.uri;
         }
-      }catch{}
-      onCaptured?.(job.bookId,savedUri,targetPage,totalPages);
+        if(!savedUri)throw Error('cover_write_failed');
+        onCaptured?.(job.bookId,savedUri,targetPage,totalPages);
+      }catch{onFailed?.(job.bookId,'cover_write_failed');}
       return;
     }
     if(m.type==='error'){
@@ -150,6 +131,9 @@ export function BookCoverCapture({job,onCaptured,onFailed}){
       originWhitelist={['*']}
       javaScriptEnabled
       onMessage={onMessage}
+      onError={()=>fail('load_error')}
+      onRenderProcessGone={()=>fail('renderer_gone')}
+      onContentProcessDidTerminate={()=>fail('renderer_gone')}
       style={styles.webview}
     />
   </View>;

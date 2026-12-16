@@ -4,7 +4,9 @@
 html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#191520;color:#FAF5FF;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 body{min-height:100dvh;touch-action:pan-x pan-y;overscroll-behavior:contain;background:radial-gradient(120% 70% at 50% 0%,#2E223B 0%,#1A1522 54%,#141119 100%) fixed}
 #scroller{position:fixed;inset:0;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
-#stream{display:flex;flex-direction:column;align-items:center;gap:14px;padding:var(--top,64px) 12px var(--bottom,84px);min-height:100dvh;min-width:100%;width:max-content;transform-origin:0 0;will-change:transform}
+#scroller.manual-pan{touch-action:none;overflow-anchor:none}
+#scroller.pinching{overflow:hidden;overflow-anchor:none}
+#stream{position:relative;display:flex;flex-direction:column;align-items:center;gap:14px;padding:var(--top,64px) 12px var(--bottom,84px);min-height:100dvh;min-width:100%;width:max-content;transform-origin:0 0}
 #stream.two-page{flex-direction:row;align-items:flex-start;gap:0;padding-inline:0}
 /* Yakınlaştırınca sayfanın çevresinde boş alan: sayfa kenarını ekranın rahat bir yerine çekebilirsin. */
 #stream.roomy{padding-top:calc(var(--top,64px) + 18vh);padding-bottom:calc(var(--bottom,84px) + 38vh)}
@@ -15,9 +17,10 @@ html.spread-snap{scroll-snap-type:x mandatory}
 #stream.single-mode{justify-content:center}
 .page{position:relative;flex:none;margin:0 auto;aspect-ratio:var(--ratio,0.707);background:#FAF8F5;border-radius:6px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,.4),0 0 0 1px rgba(255,255,255,.09)}
 .page.ready{transform:translateZ(0)}
-.page.hidden-single{display:none}
+#stream.single-mode .page:not(.current){display:none}
 .paper,.ink,.overlay{position:absolute;inset:0;display:block;width:100%;height:100%}
 .paper{opacity:0;transition:opacity 200ms cubic-bezier(.22,1,.36,1);pointer-events:none}
+#stream.first-page .paper{transition:none}
 .page.ready .paper{opacity:1}
 html.tone-dark .paper{filter:invert(.9) hue-rotate(180deg) contrast(.96)}
 html.tone-dark .page{background:#15121B}
@@ -55,7 +58,7 @@ html.tone-sepia .page{background:#EFE3C8}
   <path d="M11 16h2l-1 2z" fill="#F59E0B"/>
 </symbol></svg>
 <div id="eraser-cursor" style="position:fixed;pointer-events:none;border:2px solid #6B21A8;background:rgba(243,238,250,0.45);border-radius:50%;transform:translate(-50%,-50%);display:none;z-index:99;box-shadow:0 0 0 1.5px rgba(255,255,255,0.8)"></div>
-<script>/* __JSQR__ */</script>
+<script id="qr-decoder">/* __JSQR__ */</script>
 <script type="module">
 const send=(type,payload={})=>window.ReactNativeWebView.postMessage(JSON.stringify({type,...payload}));
 /* __ANNOTATION_TEXT_LAYOUT__ */
@@ -99,7 +102,7 @@ try{
   }
 
   let doc,slots=[],pages={},rotations={},currentPage=1,questionMarks=[],archive={},compare=null,cropSel=null,pageTone='normal',suppressControlsUntil=0;
-  const qrQueue=[];let qrBusy=false;
+  let qrWorker=null,qrWorkerDisabled=false,qrTimer=0,qrBusy=false;
   let undoStack=[],redoStack=[],draft=null,selection=null,clipboardItem=null,clipboardGroup=null;
   // Lasso ile seçilen çizim/yazı grubu: {page, ids}. Tek öğe seçimi (selection) ile birlikte değil.
   let groupSel=null;
@@ -125,11 +128,12 @@ try{
     send('controls');
   }
   let multiTouchLock=false,pinchState=null,stylusPointerId=null,stylusActiveUntil=0;
+  let fingerPan=null,fingerPanRaf=0;
   let penPan=false,penPanState=null;
   let activeSearchQuery='',activeSearchPage=0,selInteraction=null;
   const activeTouches=new Map();
   const thumbCanvas=document.createElement('canvas'),thumbCtx=thumbCanvas.getContext('2d');
-  const thumbSent=new Set(),thumbQueue=[];let thumbBusy=false;
+  const thumbQueue=[];let thumbBusy=false,thumbInFlight=null;
 
   const isInkTool=t=>t==='pen'||t==='sketch'||t==='eraser'||t==='highlighter';
   const isShapeTool=t=>t==='rect'||t==='circle'||t==='line'||t==='arrow'||t==='freeform';
@@ -162,6 +166,7 @@ try{
 
   // Takılı kalmış çoklu dokunuş durumunu temizler (kaybolan touchend, Tools paneli, arka plana geçiş).
   function resetGestures(){
+    stopFingerPan();
     endPinch(false);
     cancelDraft();
     cancelSelectionInteraction();
@@ -184,22 +189,33 @@ try{
     document.body.classList.toggle('text-mode',textMode);
     document.body.classList.toggle('ink-active',!textMode);
     document.body.classList.toggle('ink-capture',captureInk);
+    updateFingerPanMode();
   }
 
+  function updateFingerPanMode(){
+    const enabled=IS_IOS&&zoom>1&&(tool==='pan'||tool==='select'||(!fingerDraw&&isInkTool(tool)));
+    scroller.classList.toggle('manual-pan',enabled);
+    if(!enabled)stopFingerPan();
+  }
+
+  let singleSlot=null;
   function updateBodyModes(){
     updateInputModes();
     stream.classList.toggle('two-page',viewMode==='two-page');
     stream.classList.toggle('single-mode',viewMode==='single');
     groupSpreads();
     updateSpreadSnap();
-    for(const slot of slots){
-      slot.el.classList.toggle('hidden-single',viewMode==='single'&&slot.num!==currentPage);
+    const next=viewMode==='single'?slots[currentPage-1]:null;
+    if(singleSlot!==next){
+      singleSlot?.el.classList.remove('current');
+      next?.el.classList.add('current');
+      singleSlot=next;
     }
   }
 
-  function slotWidth(slot,viewportWidth=document.documentElement.clientWidth){
+  function slotWidth(slot,viewportWidth=document.documentElement.clientWidth,viewportHeight=window.innerHeight){
     const vw=Math.max(100,viewportWidth-(viewMode==='two-page'?36:24));
-    const vh=Math.max(220,window.innerHeight-topInset-bottomInset-10);
+    const vh=Math.max(220,viewportHeight-topInset-bottomInset-10);
     let baseW;
     if(fitMode==='actual')baseW=slot.baseWidth||612;
     else if(fitMode==='fit-page')baseW=Math.min(viewMode==='two-page'?Math.floor(vw/2):vw,Math.floor(vh*slot.ratio));
@@ -208,13 +224,14 @@ try{
   }
 
   function applySizes(){
-    const viewportWidth=document.documentElement.clientWidth;
+    const viewportWidth=document.documentElement.clientWidth,viewportHeight=window.innerHeight;
     for(const slot of slots){
-      const width=slotWidth(slot,viewportWidth);
-      slot.el.style.width=width+'px';
+      const width=slotWidth(slot,viewportWidth,viewportHeight);
+      if(slot.cssWidth!==width){slot.cssWidth=width;slot.el.style.width=width+'px';}
       if(slot.textVp)slot.textEl.style.transform=`scale(${width/slot.textVp.width})`;
     }
     stream.classList.toggle('roomy',zoom>1);
+    updateFingerPanMode();
     updateSpreadSnap();
   }
 
@@ -230,12 +247,19 @@ try{
     return {slot,x:clampToPage((x-rect.left)/rect.width,0,1),y:clampToPage((y-rect.top)/rect.height,0,1)};
   }
 
-  function restoreZoomAnchor(anchor,x,y){
+  function restoreZoomAnchor(anchor,x,y,keepVisible=false){
     if(!anchor)return;
     const rect=anchor.slot.el.getBoundingClientRect();
     programmaticUntil=Date.now()+140;
-    const left=scroller.scrollLeft+rect.left+anchor.x*rect.width-x;
-    const top=scroller.scrollTop+rect.top+anchor.y*rect.height-y;
+    const pageLeft=scroller.scrollLeft+rect.left;
+    const pageTop=scroller.scrollTop+rect.top;
+    let left=pageLeft+anchor.x*rect.width-x;
+    let top=pageTop+anchor.y*rect.height-y;
+    if(keepVisible){
+      const strip=Math.min(32,rect.width/2,rect.height/2);
+      left=clampToPage(left,pageLeft+strip-scroller.clientWidth,pageLeft+rect.width-strip);
+      top=clampToPage(top,pageTop+strip-scroller.clientHeight,pageTop+rect.height-strip);
+    }
     scroller.scrollTo({
       left:clampToPage(left,0,Math.max(0,scroller.scrollWidth-scroller.clientWidth)),
       top:clampToPage(top,0,Math.max(0,scroller.scrollHeight-scroller.clientHeight)),
@@ -293,6 +317,10 @@ try{
       queuePdfRange(begin,end,bytes=>rangeTransport.onDataRange(begin,bytes));
     };
     const options={isEvalSupported:false,disableStream:true,disableAutoFetch:true};
+    if(IS_IOS){
+      // A scan may decode to many more pixels than the page canvas needs.
+      options.canvasMaxAreaInBytes=(LITE>=2?8:LITE>=1?16:24)*1024*1024;
+    }
     loadingTask=pdfjs.getDocument({...options,range:rangeTransport,rangeChunkSize:pdfBlockSize});
     try{
       return await loadingTask.promise;
@@ -317,7 +345,10 @@ try{
     clearTimeout(drainTimer);
     for(const job of renderQueue.values())job.done.forEach(done=>done());
     renderQueue.clear();
-    textQueue.length=qrQueue.length=thumbQueue.length=0;
+    textQueue.length=thumbQueue.length=0;
+    clearTimeout(qrTimer);
+    qrWorker?.terminate();
+    qrWorker=null;
     pendingRanges.length=0;
     activeRange=null;
     loadingTask?.destroy().catch(()=>{});
@@ -326,6 +357,11 @@ try{
   window.addEventListener('pagehide',disposePdf,{once:true});
   let lastScrollAt=0;
   const textQueue=[];let textBusy=false;
+  function ensureTextLayers(){
+    for(const slot of renderedSlots){
+      if(slot.rendered&&!slot.textLayer&&slot.pdfPage)queueText(slot,slot.pdfPage,slot.textVp);
+    }
+  }
   function queueText(slot,p,textVp){
     slot.textToken=(slot.textToken||0)+1;
     const i=textQueue.findIndex(j=>j.slot===slot);
@@ -335,7 +371,8 @@ try{
   }
   async function pumpText(){
     if(disposed)return;
-    if(pinchState||Date.now()-lastScrollAt<220){setTimeout(pumpText,160);return;}
+    if(!isTextTool(tool)&&!activeSearchQuery){textQueue.length=0;textBusy=false;return;}
+    if(pinchState||draft||Date.now()-lastScrollAt<220){setTimeout(pumpText,160);return;}
     textQueue.sort((a,b)=>Math.abs(a.slot.num-currentPage)-Math.abs(b.slot.num-currentPage));
     const job=textQueue.shift();
     if(!job){textBusy=false;return;}
@@ -343,7 +380,7 @@ try{
     if(slot.rendered&&slot.textToken===token){
       try{
         const textContent=await p.getTextContent();
-        if(slot.rendered&&slot.textToken===token){
+        if(!disposed&&slot.rendered&&slot.textToken===token){
           slot.textEl.innerHTML='';
           slot.textEl.style.setProperty('--scale-factor',String(textVp.scale));
           slot.textLayer=new pdfjs.TextLayer({textContentSource:textContent,container:slot.textEl,viewport:textVp});
@@ -611,7 +648,7 @@ try{
   // Takıldım işaretleri DOM'da çizilir: boyut CSS pikselinde sabit kalır (zoom ve canvas çözünürlüğünden
   // bağımsız); konum sayfanın yüzdesi olarak tutulur, böylece zoomda kendiliğinden yerinde kalır.
   function paintQuestionDom(slot){
-    if(!slot||!slot.view)return;
+    if(!slot?.view||(!slot.qmLayer&&!questionMarks.length))return;
     let layer=slot.qmLayer;
     if(!layer){layer=slot.qmLayer=document.createElement('div');layer.className='qmLayer';slot.el.appendChild(layer);}
     layer.textContent='';
@@ -630,24 +667,67 @@ try{
 
   // PDF'teki QR kodlar: sayfa görüntüsünden çözülür (taranmış sayfalarda da çalışır).
   function scheduleQrScan(slot){
-    if(typeof jsQR!=='function'||!slot||!slot.rendered||slot.qrScanned)return;
-    if(qrQueue.includes(slot))return;
-    qrQueue.push(slot);
-    if(!qrBusy){qrBusy=true;setTimeout(pumpQr,500);}
+    if(disposed||qrTimer||qrBusy||!slot?.rendered||slot.num!==currentPage||slot.qrScanned||typeof jsQR!=='function')return;
+    qrTimer=setTimeout(pumpQr,500);
   }
-  function pumpQr(){
-    if(disposed)return;
-    // Yalnızca sayfa dururken ve kullanıcı dokunmuyorken, sadece görünen sayfa taranır.
-    if(pinchState||multiTouchLock||draft||activeTouches.size||Date.now()-lastScrollAt<1500){setTimeout(pumpQr,900);return;}
-    const slot=qrQueue.shift();
-    if(!slot){qrBusy=false;return;}
-    if(slot.num===currentPage&&slot.rendered&&!slot.rendering&&!slot.qrScanned){
-      slot.qrScanned=true;
-      try{scanSlotQr(slot);}catch{}
+  async function pumpQr(){
+    qrTimer=0;
+    const slot=slots[currentPage-1];
+    if(disposed||!slot?.rendered||slot.qrScanned)return;
+    if(slot.rendering||activeRenders||pinchState||multiTouchLock||draft||activeTouches.size||Date.now()-lastScrollAt<1500){
+      scheduleQrScan(slot);return;
     }
-    setTimeout(pumpQr,400);
+    qrBusy=true;
+    slot.qrScanned=true;
+    try{await scanSlotQr(slot);}catch{}
+    finally{qrBusy=false;scheduleQrScan(slots[currentPage-1]);}
   }
-  function scanSlotQr(slot){
+
+  function decodeQrPixels(data,tw,th){
+    const found=[];
+    for(let n=0;n<3;n++){
+      const code=jsQR(data,tw,th,{inversionAttempts:'dontInvert'});
+      if(!code||!code.data)break;
+      const L=code.location;
+      const xs=[L.topLeftCorner.x,L.topRightCorner.x,L.bottomLeftCorner.x,L.bottomRightCorner.x];
+      const ys=[L.topLeftCorner.y,L.topRightCorner.y,L.bottomLeftCorner.y,L.bottomRightCorner.y];
+      const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+      found.push({text:code.data,x0,y0,x1,y1});
+      const pad=Math.round((x1-x0)*0.15);
+      for(let yy=Math.max(0,Math.floor(y0-pad));yy<Math.min(th,Math.ceil(y1+pad));yy++){
+        const row=yy*tw*4;
+        for(let xx=Math.max(0,Math.floor(x0-pad));xx<Math.min(tw,Math.ceil(x1+pad));xx++){
+          const p=row+xx*4;data[p]=255;data[p+1]=255;data[p+2]=255;
+        }
+      }
+    }
+    return found;
+  }
+
+  // Only one scan runs at once. Use the bundled decoder even when WebKit blocks blob workers.
+  async function decodeQr(img,tw,th){
+    if(!qrWorkerDisabled){
+      try{
+        if(!qrWorker){
+          const source=document.getElementById('qr-decoder').textContent+'\n'+decodeQrPixels.toString()+
+            '\nself.onmessage=e=>self.postMessage(decodeQrPixels(...e.data));';
+          const url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));
+          try{qrWorker=new Worker(url);}finally{URL.revokeObjectURL(url);}
+        }
+        return await new Promise((resolve,reject)=>{
+          qrWorker.onmessage=e=>resolve(e.data);
+          qrWorker.onerror=e=>{e.preventDefault();reject(e);};
+          qrWorker.postMessage([img.data,tw,th]);
+        });
+      }catch{
+        qrWorker?.terminate();qrWorker=null;qrWorkerDisabled=true;
+      }
+    }
+    return decodeQrPixels(img.data,tw,th);
+  }
+
+  async function scanSlotQr(slot){
+    const view=slot.view;
     if(!slot.view||!slot.rendered)return;
     const w=slot.paper.width,h=slot.paper.height;
     if(!w||!h)return;
@@ -663,32 +743,17 @@ try{
       img=tctx.getImageData(0,0,tw,th);
     }catch{tmp.width=tmp.height=0;return;}
     tmp.width=tmp.height=0;
-    const found=[];
-    for(let n=0;n<3;n++){
-      const code=jsQR(img.data,tw,th,{inversionAttempts:'dontInvert'});
-      if(!code||!code.data)break;
-      const L=code.location;
-      const xs=[L.topLeftCorner.x,L.topRightCorner.x,L.bottomLeftCorner.x,L.bottomRightCorner.x];
-      const ys=[L.topLeftCorner.y,L.topRightCorner.y,L.bottomLeftCorner.y,L.bottomRightCorner.y];
-      const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
-      found.push({text:code.data,x0,y0,x1,y1});
-      const pad=Math.round((x1-x0)*0.15);
-      for(let yy=Math.max(0,Math.floor(y0-pad));yy<Math.min(th,Math.ceil(y1+pad));yy++){
-        const row=yy*tw*4;
-        for(let xx=Math.max(0,Math.floor(x0-pad));xx<Math.min(tw,Math.ceil(x1+pad));xx++){
-          const p=row+xx*4;img.data[p]=255;img.data[p+1]=255;img.data[p+2]=255;
-        }
-      }
-    }
+    const found=await decodeQr(img,tw,th);
+    if(disposed)return;
     if(!found.length)return;
     const known=slot.qrs||[];
     for(const q of found){
-      const a=slot.view.convertToPdfPoint(q.x0/k,q.y0/k),b=slot.view.convertToPdfPoint(q.x1/k,q.y1/k);
+      const a=view.convertToPdfPoint(q.x0/k,q.y0/k),b=view.convertToPdfPoint(q.x1/k,q.y1/k);
       if(known.some(k=>k.text===q.text))continue;
       known.push({text:q.text,x0:Math.min(a[0],b[0]),y0:Math.min(a[1],b[1]),x1:Math.max(a[0],b[0]),y1:Math.max(a[1],b[1])});
     }
     slot.qrs=known;
-    paintSlot(slot);
+    if(slot.rendered)paintOverlay(slot);
   }
   function qrAt(slot,pt){
     if(!slot.qrs)return null;
@@ -697,7 +762,7 @@ try{
   }
   function paintQrBadges(slot,ov){
     if(!slot.qrs||!slot.qrs.length)return;
-    const k=slot.overlay.width/Math.max(1,slot.el.getBoundingClientRect().width);
+    const k=slot.paper.width/Math.max(1,slot.el.getBoundingClientRect().width);
     ov.save();
     for(const q of slot.qrs){
       const a=slot.view.convertToViewportPoint(q.x0,q.y0),b=slot.view.convertToViewportPoint(q.x1,q.y1);
@@ -739,7 +804,7 @@ try{
   function questionMarkAt(slot,pt){
     const list=questionMarks.filter(q=>q.page===slot.num);
     if(!list.length)return null;
-    const k=slot.overlay.width/Math.max(1,slot.el.getBoundingClientRect().width);
+    const k=slot.paper.width/Math.max(1,slot.el.getBoundingClientRect().width);
     const tol=22*k/slot.view.scale;
     for(const q of list){
       const [x,y]=questionMarkerPdf(slot,q);
@@ -749,7 +814,7 @@ try{
   }
 
   function paintAllQuestionMarks(){
-    for(const slot of slots)if(slot.rendered)paintSlot(slot);
+    for(const slot of renderedSlots)paintQuestionDom(slot);
   }
 
   // Koyu sayfada koyu renkli kalemler okunmaz; yalnızca çizim sırasında açılır (kayıtlı veri değişmez).
@@ -871,6 +936,15 @@ try{
   }
 
   // Çizilmekte olan serbest çizgi de SVG'de çizilir; böylece çizerken ve bırakınca görünüm aynı kalır.
+  // Keep every pressure sample, but only build the live path once per display frame.
+  function scheduleLiveVector(stroke){
+    if(stroke.frame)return;
+    stroke.frame=requestAnimationFrame(()=>{
+      stroke.frame=0;
+      if(!disposed&&draft===stroke)paintLiveVector(stroke.slot);
+    });
+  }
+
   function paintLiveVector(slot){
     const lv=slot.vecLive;
     if(!lv||!slot.view)return;
@@ -885,11 +959,36 @@ try{
   }
 
   function paintSlot(slot){
-    if(!slot||!slot.view||!slot.ink.width)return;
+    if(!slot?.view||!slot.paper.width)return;
     paintQuestionDom(slot);
     paintVector(slot);
     paintLiveVector(slot);
-    const ctx=slot.ink.getContext('2d');
+    const ghost=compare&&compare.ghost&&compare.page===slot.num;
+    const rasterDraft=draft?.mode==='item'&&draft.slot===slot&&!isVectorItem(draft.item);
+    const hasRaster=ghost||rasterDraft||pages[String(slot.num)]?.some(item=>!isVectorItem(item));
+    if(hasRaster){
+      paintRaster(slot);
+    }else{
+      releaseLayer(slot.ink);
+      if(slot.inkCache){slot.inkCache.width=slot.inkCache.height=0;slot.inkCache=null;slot.inkCacheList=null;}
+    }
+    const needsOverlay=slot.qrs?.length||cropSel?.slot===slot||selection?.page===slot.num||groupSel?.page===slot.num||
+      (draft?.slot===slot&&(draft.mode==='lasso'||draft.mode==='crop'));
+    if(needsOverlay)paintOverlay(slot);
+    else releaseLayer(slot.overlay);
+  }
+
+  // Keep the CSS hit area even when the bitmap is empty. PDF coordinates always use the paper.
+  function releaseLayer(canvas){
+    if(canvas.width!==1||canvas.height!==1)canvas.width=canvas.height=1;
+  }
+  function layerContext(slot,canvas){
+    if(canvas.width!==slot.paper.width)canvas.width=slot.paper.width;
+    if(canvas.height!==slot.paper.height)canvas.height=slot.paper.height;
+    return canvas.getContext('2d');
+  }
+  function paintRaster(slot){
+    const ctx=layerContext(slot,slot.ink);
     ctx.clearRect(0,0,slot.ink.width,slot.ink.height);
     // Kalem/şekil çizilirken her dokunuş olayında sayfadaki TÜM çizimleri yeniden boyamak yerine,
     // kayıtlı çizimler bir kez ara tuvale boyanır ve yalnızca canlı çizgi üstüne eklenir.
@@ -929,7 +1028,9 @@ try{
     if(draft&&draft.mode==='item'&&draft.slot===slot&&draft.item&&!isVectorItem(draft.item)){
       renderItem(ctx,slot.view,draft.item);
     }
-    const ov=slot.overlay.getContext('2d');
+  }
+  function paintOverlay(slot){
+    const ov=layerContext(slot,slot.overlay);
     ov.clearRect(0,0,slot.overlay.width,slot.overlay.height);
     paintQrBadges(slot,ov);
     paintCropSelection(slot,ov);
@@ -1024,7 +1125,7 @@ try{
     const a=view.convertToViewportPoint(item.x,item.y),b=view.convertToViewportPoint(item.x+item.w,item.y+item.h);
     const vx=Math.min(a[0],b[0]),vy=Math.min(a[1],b[1]),vw=Math.abs(b[0]-a[0]),vh=Math.abs(b[1]-a[1]);
     const lw=quarter?vh:vw,lh=quarter?vw:vh;
-    const k=slot.el.clientWidth/Math.max(1,slot.ink.width);
+    const k=slot.el.clientWidth/Math.max(1,slot.paper.width);
     const cx=(vx+vw/2)*k,cy=(vy+vh/2)*k;
     const s=view.scale;
     const ta=document.createElement('textarea');
@@ -1135,6 +1236,24 @@ try{
     return null;
   }
 
+  function appendStroke(slot,item){
+    const key=String(slot.num),prev=pages[key]||[],next=[...prev,item];
+    // Edits replace items, so share committed point arrays but isolate history from list mutations.
+    undoStack.push({page:slot.num,prev:prev.slice(),next:next.slice()});
+    if(undoStack.length>80)undoStack.shift();
+    redoStack=[];
+    pages[key]=next;
+    if(slot.vecList===prev&&slot.vecTone===pageTone&&slot.vecView===slot.view&&!slot.vecErased){
+      const group=document.createElementNS(SVG_NS,'g');
+      group.setAttribute('data-id',item.id);
+      group.innerHTML=vecItemSvg(slot.view,toneItem(item));
+      slot.vec.appendChild(group);
+      slot.vecList=next;
+      paintLiveVector(slot);
+    }else paintSlot(slot);
+    emitInk(slot.num,true);
+  }
+
   function commitDraft(){
     if(!draft)return;
     const d=draft;
@@ -1157,11 +1276,19 @@ try{
     }
     if(d.mode==='crop'){
       const r=cropRectViewport(slot,d);
-      const k=slot.overlay.width/Math.max(1,slot.el.getBoundingClientRect().width);
+      const k=slot.paper.width/Math.max(1,slot.el.getBoundingClientRect().width);
       if(r.w<24*k||r.h<24*k){paintSlot(slot);return;}
       cropSel={slot,a:d.a,b:d.b};
       paintSlot(slot);
       send('cropSelected',{page:slot.num});
+      return;
+    }
+    if(d.mode==='item'&&d.item?.points?.length&&isVectorItem(d.item)){
+      appendStroke(slot,d.item);
+      if(d.item.type==='sketch'){
+        const candidate=recognizeSketch(d.item);
+        if(candidate)send('sketchCandidate',{page:slot.num,id:d.item.id,candidate});
+      }
       return;
     }
     const prev=cloneList(pages[key]);
@@ -1185,10 +1312,6 @@ try{
     if((item.type==='line'||item.type==='arrow')&&Math.hypot(item.x2-item.x1,item.y2-item.y1)<8){paintSlot(slot);return;}
     const next=[...prev,item];
     pushEdit(slot.num,prev,next,true);
-    if(item.type==='sketch'){
-      const candidate=recognizeSketch(item);
-      if(candidate)send('sketchCandidate',{page:slot.num,id:item.id,candidate});
-    }
     if(isShapeTool(item.type)){
       tool='select';updateBodyModes();
       send('toolChanged',{tool});
@@ -1200,7 +1323,7 @@ try{
 
   function pointPdf(slot,e){
     const r=slot.ink.getBoundingClientRect();
-    return slot.view.convertToPdfPoint((e.clientX-r.left)*slot.ink.width/r.width,(e.clientY-r.top)*slot.ink.height/r.height);
+    return slot.view.convertToPdfPoint((e.clientX-r.left)*slot.paper.width/r.width,(e.clientY-r.top)*slot.paper.height/r.height);
   }
 
   function distSqSeg(p,a,b){
@@ -1270,7 +1393,7 @@ try{
   function hitsAnyAnnotationOrHandle(slot,clientX,clientY){
     if(!slot?.view)return false;
     const r=slot.ink.getBoundingClientRect();
-    const pt=slot.view.convertToPdfPoint((clientX-r.left)*slot.ink.width/r.width,(clientY-r.top)*slot.ink.height/r.height);
+    const pt=slot.view.convertToPdfPoint((clientX-r.left)*slot.paper.width/r.width,(clientY-r.top)*slot.paper.height/r.height);
     const vp=slot.view.convertToViewportPoint(pt[0],pt[1]);
     const list=pages[String(slot.num)]||[];
     if(selection&&selection.page===slot.num){
@@ -1343,7 +1466,8 @@ try{
   let activeRenders=0;
   function renderSlot(slot,force=false){
     if(disposed||!doc||!slot)return Promise.resolve();
-    if(!force&&(slot.renderWidth===slotWidth(slot)&&slot.rendered||slot.rendering&&slot.renderTargetWidth===slotWidth(slot)))return Promise.resolve();
+    const width=slot.cssWidth;
+    if(!force&&((slot.rendered&&slot.renderWidth===width&&!slot.rendering)||(slot.rendering&&slot.renderTargetWidth===width)))return Promise.resolve();
     return new Promise(resolve=>{
       const entry=renderQueue.get(slot)||{force:false,done:[]};
       entry.force||=force;
@@ -1354,26 +1478,29 @@ try{
   }
 
   // Düşük bellek kademesi (0 normal, 1 ve 2 daha tutumlu): okuyucu çökünce Reader.js kademeyi yükseltir ve kaydeder.
-  let LITE=0,drainTimer=0;
+  let LITE=0,drainTimer=0,firstPaintAt=0;
   // Ekranda görünen (ve kenar payındaki) sayfalar. Bellek bütçesi bu sayıya göre paylaştırılır.
   const visibleSet=new Set();
   // Toplam piksel bütçesi görünen sayfalara bölünür: çok sayfa görününce (uzaklaştırınca) her sayfa küçük çizilir, bellek sınırlı kalır.
   function pixelBudget(visible){
-    const total=LITE>=2?3200000:LITE>=1?5500000:IS_IOS?10000000:9000000;
+    const total=LITE>=2?3200000:LITE>=1?5500000:IS_IOS?7500000:9000000;
     return Math.min(total*0.6,Math.max(1000000,total/Math.max(1,visible)));
   }
   function drainRenders(){
     // Kaydırma sürerken (tutumlu kademede) sayfa çizimi bekletilir; hızlı kaydırmada onlarca tuval birikmez.
-    if(LITE>=1&&renderQueue.size&&Date.now()-lastScrollAt<160){
-      if(!drainTimer)drainTimer=setTimeout(()=>{drainTimer=0;drainRenders();},170);
+    if(disposed||!renderQueue.size)return;
+    const now=Date.now();
+    const readingFirst=(IS_IOS||LITE>=1)&&!opening&&!renderQueue.has(slots[currentPage-1]);
+    if(pinchState||(readingFirst&&(draft||now-lastScrollAt<90||(IS_IOS&&now-firstPaintAt<350)))){
+      if(!drainTimer)drainTimer=setTimeout(()=>{drainTimer=0;drainRenders();},95);
       return;
     }
-    while(activeRenders<(LITE>=1?1:2)&&renderQueue.size){
+    while(activeRenders<(IS_IOS||LITE>=1?1:2)&&renderQueue.size){
       let next=null,distance=Infinity;
       for(const [slot,job] of renderQueue){
         if(slot.rendering)continue;
         const gap=Math.abs(slot.num-currentPage);
-        if(gap>8&&!job.force){
+        if(gap>1&&!job.force&&!visibleSet.has(slot.num)){
           renderQueue.delete(slot);job.done.forEach(done=>done());
         }else if(gap<distance){distance=gap;next=slot;}
       }
@@ -1395,10 +1522,11 @@ try{
       slot.rerender=true;
       return;
     }
-    if(slot.rendered&&!force&&slot.renderWidth===slotWidth(slot))return;
+    if(slot.rendered&&!force&&slot.renderWidth===slot.cssWidth)return;
+    mountLayers(slot);
     slot.rendering=true;
     if(!slot.rendered)slot.el.classList.add('loading');
-    slot.renderTargetWidth=slotWidth(slot);
+    slot.renderTargetWidth=slot.cssWidth;
     try{
       const p=await doc.getPage(slot.num);
       if(disposed)return;
@@ -1407,16 +1535,21 @@ try{
       slot.baseWidth=base.width;
       const ratio=base.width/base.height;
       slot.ratio=ratio;
-      slot.el.style.aspectRatio=String(ratio);
       const cssW=slotWidth(slot);
+      slot.el.style.aspectRatio=String(ratio);
       slot.renderTargetWidth=cssW;
-      slot.el.style.width=cssW+'px';
+      if(slot.cssWidth!==cssW){slot.cssWidth=cssW;slot.el.style.width=cssW+'px';}
       const dpr=Math.min(window.devicePixelRatio||1,LITE>=1?1.5:IS_IOS?2:2.4);
-      // Üç tuval (kâğıt, mürekkep, katman) aynı boyutta: yakınlaştırınca bellek patlamasın diye piksel tavanı.
       // Piksel bütçesi: yakınlaştırınca kalem ve kâğıt bulanmasın diye yükseltildi; bellek kademesi çökmelerde otomatik düşürür.
       const pxCap=Math.sqrt(pixelBudget(visibleSet.size)/(base.width*base.height));
-      const scale=Math.min(3.8,pxCap,Math.max(1.15,(cssW*dpr)/base.width));
+      const scale=Math.min(3.8,pxCap,(cssW*dpr)/base.width);
       const view=p.getViewport({scale,rotation:rot});
+      // Above the pixel cap the existing bitmap already has the requested resolution.
+      if(!force&&slot.rendered&&slot.view?.rotation===view.rotation&&
+        slot.paper.width===Math.ceil(view.width)&&slot.paper.height===Math.ceil(view.height)){
+        slot.renderWidth=cssW;
+        return;
+      }
       const bitmap=slot.rendered?document.createElement('canvas'):slot.paper;
       bitmap.width=Math.ceil(view.width);
       bitmap.height=Math.ceil(view.height);
@@ -1424,13 +1557,17 @@ try{
       if(disposed){bitmap.width=bitmap.height=0;return;}
       slot.view=view;
       if(bitmap!==slot.paper){
-        slot.paper.width=bitmap.width;
-        slot.paper.height=bitmap.height;
-        slot.paper.getContext('2d').drawImage(bitmap,0,0);
+        // Swap the finished canvas instead of copying another full Retina bitmap.
+        const old=slot.paper;
+        bitmap.className='paper';
+        old.replaceWith(bitmap);
+        slot.paper=bitmap;
+        old.width=old.height=0;
       }
-      slot.ink.width=slot.overlay.width=bitmap.width;
-      slot.ink.height=slot.overlay.height=bitmap.height;
-      if(bitmap!==slot.paper)bitmap.width=bitmap.height=0;
+      releaseLayer(slot.ink);releaseLayer(slot.overlay);
+
+      slot.textToken=(slot.textToken||0)+1;
+      slot.textLayer?.cancel();slot.textLayer=null;
       slot.textEl.innerHTML='';
       const cssScale=cssW/base.width;
       const textVp=p.getViewport({scale:cssScale,rotation:rot});
@@ -1441,12 +1578,17 @@ try{
       paintSlot(slot);
       scheduleQrScan(slot);
       // Metin katmanı (binlerce span) kaydırma sırasında değil, kaydırma durunca kurulur.
-      queueText(slot,p,textVp);
+      slot.pdfPage=p;
+      if(isTextTool(tool)||activeSearchQuery)queueText(slot,p,textVp);
     }catch(e){
       if(!disposed)send('pageError',{page:slot.num,message:e.message});
     }finally{
       slot.rendering=false;
       if(slot.rendered)evictSlot(slot,currentPage);
+      else if(!slot.view&&slot.paper){
+        // A damaged page must not retain a full-sized failed render.
+        slot.paper.width=slot.paper.height=0;
+      }
       slot.el.classList.remove('loading');
       if(slot.rerender){
         slot.rerender=false;
@@ -1472,7 +1614,7 @@ try{
     for(const slot of renderedSlots)evictSlot(slot,center);
   }
   function evictSlot(slot,center){
-      if(slot.rendered&&!slot.rendering&&Math.abs(slot.num-center)>(LITE>=1?1:2)&&!visibleSet.has(slot.num)&&!(draft&&draft.slot===slot)&&!(selection&&selection.page===slot.num)){
+      if(slot.rendered&&!slot.rendering&&Math.abs(slot.num-center)>(IS_IOS||LITE>=1?1:2)&&!visibleSet.has(slot.num)&&draft?.slot!==slot&&inlineText?.slot!==slot&&selection?.page!==slot.num){
         renderedSlots.delete(slot);
         slot.textToken=(slot.textToken||0)+1;
         slot.textLayer?.cancel();
@@ -1484,6 +1626,9 @@ try{
         if(slot.inkCache){slot.inkCache.width=slot.inkCache.height=0;slot.inkCache=null;slot.inkCacheList=null;}
         slot.paper.width=slot.ink.width=slot.overlay.width=0;
         slot.paper.height=slot.ink.height=slot.overlay.height=0;
+        slot.el.replaceChildren();
+        slot.paper=slot.ink=slot.overlay=slot.textEl=slot.vec=slot.vecLive=slot.qmLayer=null;
+        slot.vecView=slot.vecDraft=slot.pdfPage=null;
         slot.el.classList.remove('ready');
       }
   }
@@ -1534,6 +1679,7 @@ try{
     const num=Math.max(1,Math.min(doc.numPages,Math.trunc(Number(m.page))||1));
     const slot=slots[num-1];
     if(!slot)return;
+    smooth=smooth&&Math.abs(currentPage-num)<=2;
     currentPage=num;
     updateBodyModes();
     let fx=clampToPage(Number(m.nx)||0,0,1),fy=clampToPage(Number(m.ny)||0,0,1);
@@ -1553,12 +1699,14 @@ try{
       behavior:smooth?'smooth':'auto'
     });
     send('page',{page:num,total:doc.numPages});
-    renderSlot(slot);
+    renderSlot(slot);scheduleQrScan(slot);evictFar(num);
   }
 
   function scrollToPage(num,smooth=true){
     if(!doc||!slots.length)return;
     const clamped=Math.max(1,Math.min(doc.numPages,num));
+    // Large jumps must not rasterize every page crossed by smooth scrolling.
+    smooth=smooth&&Math.abs(currentPage-clamped)<=2;
     currentPage=clamped;
     updateBodyModes();
     const slot=slots[clamped-1];
@@ -1570,9 +1718,12 @@ try{
       behavior:smooth?'smooth':'auto'
     });
     send('page',{page:clamped,total:doc.numPages});
-    renderSlot(slot);
-    if(slots[clamped])renderSlot(slots[clamped]);
-    if(slots[clamped-2])renderSlot(slots[clamped-2]);
+    renderSlot(slot);scheduleQrScan(slot);
+    if(viewMode==='two-page')renderSlot(slots[(clamped-1)^1]);
+    else if(viewMode==='continuous'){
+      if(slots[clamped])renderSlot(slots[clamped]);
+      if(!IS_IOS&&slots[clamped-2])renderSlot(slots[clamped-2]);
+    }
     evictFar(clamped);
   }
 
@@ -1663,7 +1814,7 @@ try{
   function selectionHitAt(slot,clientX,clientY){
     if(!slot?.view)return false;
     const r=slot.ink.getBoundingClientRect();
-    const pt=slot.view.convertToPdfPoint((clientX-r.left)*slot.ink.width/r.width,(clientY-r.top)*slot.ink.height/r.height);
+    const pt=slot.view.convertToPdfPoint((clientX-r.left)*slot.paper.width/r.width,(clientY-r.top)*slot.paper.height/r.height);
     if(groupSel&&groupSel.page===slot.num)return groupHitAt(slot,pt);
     if(selection&&selection.page===slot.num){
       const it=(pages[String(slot.num)]||[]).find(x=>x.id===selection.id);
@@ -1846,7 +1997,7 @@ try{
           style:isHi?'solid':props.penStyle
         }
       };
-      paintSlot(slot);
+      paintLiveVector(slot);
     }else if(effectiveTool==='rect'||effectiveTool==='circle'){
       draft={
         mode:'item',slot,pointerId:e.pointerId,pointerType:e.pointerType,startPt:pt,
@@ -1898,7 +2049,8 @@ try{
     }else if(it.type==='line'||it.type==='arrow'){
       it.x2=pt[0];it.y2=pt[1];
     }
-    paintSlot(slot);
+    if(isVectorItem(it))scheduleLiveVector(draft);
+    else paintSlot(slot);
   }
 
   function endPointerMark(slot,e,cancelled=false){
@@ -2010,18 +2162,24 @@ try{
     try{
       while(thumbQueue.length){
         // Sayfa çizilirken ya da kaydırılırken bekle: önce okunan sayfa gelsin.
-        while(activeRenders>0||renderQueue.size||Date.now()-lastScrollAt<300)await new Promise(r=>setTimeout(r,140));
-        if(disposed||!doc)break;
+        while(!disposed&&thumbQueue.length&&(activeRenders>0||renderQueue.size||Date.now()-lastScrollAt<300))await new Promise(r=>setTimeout(r,140));
+        if(disposed||!doc||!thumbQueue.length)break;
         const num=thumbQueue.shift();
-        if(thumbSent.has(num)||num<1||num>doc.numPages)continue;
-        thumbSent.add(num);
-        const p=await doc.getPage(num);
-        const rot=(p.rotate+(rotations[num]||0)+360)%360;
-        const base=p.getViewport({scale:1,rotation:rot});
-        const scale=96/base.width,view=p.getViewport({scale,rotation:rot});
-        thumbCanvas.width=Math.ceil(view.width);thumbCanvas.height=Math.ceil(view.height);
-        await p.render({canvasContext:thumbCtx,viewport:view}).promise;
-        send('thumb',{page:num,uri:thumbCanvas.toDataURL('image/jpeg',0.65)});
+        if(!Number.isInteger(num)||num<1||num>doc.numPages)continue;
+        thumbInFlight=num;
+        try{
+          const p=await doc.getPage(num);
+          if(disposed)break;
+          const rot=(p.rotate+(rotations[num]||0)+360)%360;
+          const base=p.getViewport({scale:1,rotation:rot});
+          const scale=Math.min(96/Math.max(1,base.width),192/Math.max(1,base.height));
+          const view=p.getViewport({scale,rotation:rot});
+          thumbCanvas.width=Math.ceil(view.width);thumbCanvas.height=Math.ceil(view.height);
+          await p.render({canvasContext:thumbCtx,viewport:view}).promise;
+          if(!disposed)send('thumb',{page:num,uri:thumbCanvas.toDataURL('image/jpeg',0.65)});
+        }catch{
+          // A damaged preview must not stop the rest of the visible pages.
+        }finally{thumbInFlight=null;}
         await new Promise(r=>setTimeout(r,12));
       }
     }finally{thumbBusy=false;}
@@ -2033,61 +2191,70 @@ try{
     return slots[currentPage-1]||slots[0];
   }
 
+  function mountLayers(slot){
+    if(slot.paper)return;
+    const {el}=slot;
+    const paper=document.createElement('canvas');paper.className='paper';
+    const textEl=document.createElement('div');textEl.className='textLayer';
+    const ink=document.createElement('canvas');ink.className='ink';
+    const overlay=document.createElement('canvas');overlay.className='overlay';
+    paper.width=paper.height=ink.width=ink.height=overlay.width=overlay.height=0;
+    const skel=document.createElement('div');skel.className='skel';
+    skel.innerHTML='<div class="duri-dots" aria-hidden="true">'+
+      '<svg><use href="#duri-loader"/></svg>'.repeat(3)+'</div>';
+    const vec=document.createElementNS(SVG_NS,'svg');vec.setAttribute('class','vec');vec.setAttribute('preserveAspectRatio','none');
+    const vecLive=document.createElementNS(SVG_NS,'svg');vecLive.setAttribute('class','vec');vecLive.setAttribute('preserveAspectRatio','none');
+    el.append(skel,paper,textEl,vec,vecLive,ink,overlay);
+    Object.assign(slot,{paper,textEl,ink,overlay,vec,vecLive});
+
+    const dispatch=(phase,e)=>{
+      if(!slot.view)return;
+      if(e.pointerType==='pen')handleStylusEvent(slot,phase,e);
+      else if(e.pointerType==='mouse')handleMouseEvent(slot,phase,e);
+      else handleTouchPointerEvent(slot,phase,e);
+    };
+    ink.onpointerdown=e=>dispatch('down',e);
+    ink.onpointermove=e=>dispatch('move',e);
+    ink.onpointerup=e=>dispatch('up',e);
+    ink.onpointercancel=e=>dispatch('cancel',e);
+    ink.onlostpointercapture=e=>dispatch('cancel',e);
+    ink.ondblclick=e=>{
+      if(tool==='select'&&selection&&selection.page===slot.num){
+        const item=(pages[String(slot.num)]||[]).find(x=>x.id===selection.id);
+        if(item?.type==='textbox')startInlineText(slot,item,false);
+      }
+    };
+
+    textEl.addEventListener('pointerup',()=>{
+      setTimeout(()=>{
+        const res=selectedPdfRectsForSlot(slot);
+        if(!res)return;
+        if(tool==='text-highlight'||tool==='underline'||tool==='strikethrough'){
+          const key=String(slot.num),prev=cloneList(pages[key]);
+          const item=tool==='text-highlight'
+            ?{id:makeId('th'),type:'highlighter',mode:'text',rects:res.rects,color:props.hiColor,opacity:props.hiOpacity}
+            :{id:makeId('tx'),type:tool==='strikethrough'?'strike':'underline',rects:res.rects,color:tool==='strikethrough'?'#dc2626':'#2563eb',opacity:1};
+          pushEdit(slot.num,prev,[...prev,item],true);
+          window.getSelection()?.removeAllRanges();
+        }else{
+          send('textSelected',{page:slot.num,text:res.text,rects:res.rects});
+        }
+      },40);
+    });
+  }
+
   function createSlots(total,defaultRatio,defaultW){
+    const defaultWidth=slotWidth({ratio:defaultRatio,baseWidth:defaultW});
+    stream.classList.add('first-page');
     stream.innerHTML='';slots=[];spreads=[];
     const frag=document.createDocumentFragment();
     for(let i=1;i<=total;i++){
       const el=document.createElement('div');el.className='page';el.dataset.page=String(i);
       el.style.aspectRatio=String(defaultRatio);
-      const paper=document.createElement('canvas');paper.className='paper';
-      const textEl=document.createElement('div');textEl.className='textLayer';
-      const ink=document.createElement('canvas');ink.className='ink';
-      const overlay=document.createElement('canvas');overlay.className='overlay';
-      paper.width=paper.height=ink.width=ink.height=overlay.width=overlay.height=0;
-      const skel=document.createElement('div');skel.className='skel';
-      skel.innerHTML='<div class="duri-dots" aria-hidden="true">'+
-        '<svg><use href="#duri-loader"/></svg>'.repeat(3)+'</div>';
-      const vec=document.createElementNS(SVG_NS,'svg');vec.setAttribute('class','vec');vec.setAttribute('preserveAspectRatio','none');
-      const vecLive=document.createElementNS(SVG_NS,'svg');vecLive.setAttribute('class','vec');vecLive.setAttribute('preserveAspectRatio','none');
-      el.append(skel,paper,textEl,vec,vecLive,ink,overlay);frag.appendChild(el);
-      const slot={num:i,el,paper,textEl,vec,vecLive,ink,overlay,ratio:defaultRatio,baseWidth:defaultW,view:null,textVp:null,textLayer:null,rendered:false,rendering:false};
-      el.style.width=slotWidth(slot)+'px';
-
-      const dispatch=(phase,e)=>{
-        if(!slot.view)return;
-        if(e.pointerType==='pen')handleStylusEvent(slot,phase,e);
-        else if(e.pointerType==='mouse')handleMouseEvent(slot,phase,e);
-        else handleTouchPointerEvent(slot,phase,e);
-      };
-      ink.onpointerdown=e=>dispatch('down',e);
-      ink.onpointermove=e=>dispatch('move',e);
-      ink.onpointerup=e=>dispatch('up',e);
-      ink.onpointercancel=e=>dispatch('cancel',e);
-      ink.onlostpointercapture=e=>dispatch('cancel',e);
-      ink.ondblclick=e=>{
-        if(tool==='select'&&selection&&selection.page===slot.num){
-          const item=(pages[String(slot.num)]||[]).find(x=>x.id===selection.id);
-          if(item?.type==='textbox')startInlineText(slot,item,false);
-        }
-      };
-
-      textEl.addEventListener('pointerup',()=>{
-        setTimeout(()=>{
-          const res=selectedPdfRectsForSlot(slot);
-          if(!res)return;
-          if(tool==='text-highlight'||tool==='underline'||tool==='strikethrough'){
-            const key=String(slot.num),prev=cloneList(pages[key]);
-            const item=tool==='text-highlight'
-              ?{id:makeId('th'),type:'highlighter',mode:'text',rects:res.rects,color:props.hiColor,opacity:props.hiOpacity}
-              :{id:makeId('tx'),type:tool==='strikethrough'?'strike':'underline',rects:res.rects,color:tool==='strikethrough'?'#dc2626':'#2563eb',opacity:1};
-            pushEdit(slot.num,prev,[...prev,item],true);
-            window.getSelection()?.removeAllRanges();
-          }else{
-            send('textSelected',{page:slot.num,text:res.text,rects:res.rects});
-          }
-        },40);
-      });
-
+      // Keep only the page rectangle until it approaches the viewport.
+      const slot={num:i,el,ratio:defaultRatio,baseWidth:defaultW,view:null,rendered:false,rendering:false};
+      slot.cssWidth=defaultWidth;el.style.width=defaultWidth+'px';
+      frag.appendChild(el);
       slots.push(slot);
     }
     stream.appendChild(frag);
@@ -2117,6 +2284,36 @@ try{
   // Geçici dönüşüm kare başına bir kez yazılır; bırakınca sayfa genişlikleri bir kez güncellenir.
   let pinchRaf=0;
   const touchById=(list,id)=>{for(let i=0;i<list.length;i++)if(list[i].identifier===id)return list[i];return null;};
+
+  function stopFingerPan(){
+    if(fingerPanRaf)cancelAnimationFrame(fingerPanRaf);
+    fingerPanRaf=0;
+    fingerPan=null;
+  }
+
+  function applyFingerPan(){
+    fingerPanRaf=0;
+    if(!fingerPan?.started)return;
+    const {dx,dy}=fingerPan;
+    fingerPan.dx=0;fingerPan.dy=0;
+    scroller.scrollBy({left:dx,top:dy,behavior:'instant'});
+  }
+
+  function handleFingerPan(e){
+    if(!fingerPan||e.touches.length!==1||draft||selInteraction||inlineText)return;
+    const t=touchById(e.touches,fingerPan.id);
+    if(!t)return;
+    const dx=fingerPan.x-t.clientX,dy=fingerPan.y-t.clientY;
+    if(!fingerPan.started&&Math.hypot(dx,dy)<8)return;
+    if(e.cancelable)e.preventDefault();
+    fingerPan.started=true;
+    fingerPan.x=t.clientX;fingerPan.y=t.clientY;
+    fingerPan.dx+=dx;fingerPan.dy+=dy;
+    tapCand=null;
+    bgTap=null;
+    if(!fingerPanRaf)fingerPanRaf=requestAnimationFrame(applyFingerPan);
+  }
+
   function trackPinch(touches){
     if(pinchState){
       if(touchById(touches,pinchState.id0)&&touchById(touches,pinchState.id1))return true;
@@ -2129,6 +2326,7 @@ try{
       if(contact.touchType==='stylus'||isPalmTouch(contact))continue;
       if(!first){first=contact;continue;}
       multiTouchLock=true;
+      stopFingerPan();
       bgTap=null;
       cancelDraft();
       cancelSelectionInteraction();
@@ -2158,6 +2356,10 @@ try{
   }
   function beginPinch(t0,t1){
     const midX=(t0.clientX+t1.clientX)/2,midY=(t0.clientY+t1.clientY)/2;
+    // Stop WebKit momentum before the transform can extend the scrollable area.
+    const left=scroller.scrollLeft,top=scroller.scrollTop;
+    scroller.classList.add('pinching');
+    scroller.scrollTo({left,top,behavior:'instant'});
     const anchor=zoomAnchor(findSlotAtScreenPoint(midX,midY),midX,midY);
     const rect=anchor?.slot.el.getBoundingClientRect();
     pinchState={
@@ -2183,7 +2385,7 @@ try{
       const nextZoom=Math.max(0.5,Math.min(4.0,ps.startZoom*ps.liveScale));
       if(nextZoom!==zoom){zoom=nextZoom;applySizes();}
       else updateSpreadSnap();
-      restoreZoomAnchor(ps.anchor,ps.lastMidX,ps.lastMidY);
+      restoreZoomAnchor(ps.anchor,ps.lastMidX,ps.lastMidY,true);
       if(ps.anchor)currentPage=ps.anchor.slot.num;
       send('zoom',{zoom});
       syncPage(true);
@@ -2191,6 +2393,7 @@ try{
       updateSpreadSnap();
       if(ps.anchor)restoreZoomAnchor(ps.anchor,ps.startMidX,ps.startMidY);
     }
+    scroller.classList.remove('pinching');
     // Check after WebKit has removed the preview transform and settled scroll bounds.
     requestAnimationFrame(()=>ensurePageVisible(ps.anchor?.slot));
   }
@@ -2227,15 +2430,21 @@ try{
       multiTouchLock=false;
     }
     if(trackPinch(e.touches)){if(e.cancelable)e.preventDefault();return;}
-    if(e.touches.length===1&&tool==='select'&&e.touches[0].touchType!=='stylus'){
-      const t=e.touches[0];
-      if(selectionHitAt(findSlotAtScreenPoint(t.clientX,t.clientY),t.clientX,t.clientY))e.preventDefault();
-    }
+    const t=e.touches[0];
+    if(e.touches.length!==1||!t||t.touchType==='stylus')return;
+    const onSelection=tool==='select'&&selectionHitAt(findSlotAtScreenPoint(t.clientX,t.clientY),t.clientX,t.clientY);
+    if(onSelection){if(e.cancelable)e.preventDefault();return;}
+    if(scroller.classList.contains('manual-pan')&&!isPalmTouch(t)&&!inlineText&&!draft&&!selInteraction)
+      fingerPan={id:t.identifier,x:t.clientX,y:t.clientY,dx:0,dy:0,started:false};
   },{passive:false});
 
   document.addEventListener('touchmove',e=>{
     if(e.touches.length===1&&e.touches[0].touchType==='stylus')e.preventDefault();
-    if(!trackPinch(e.touches))return;
+    if(!trackPinch(e.touches)){
+      if(multiTouchLock){if(e.cancelable)e.preventDefault();}
+      else handleFingerPan(e);
+      return;
+    }
     const ps=pinchState;
     const t0=touchById(e.touches,ps.id0),t1=touchById(e.touches,ps.id1);
     if(e.cancelable)e.preventDefault();
@@ -2272,10 +2481,16 @@ try{
   }
   const endTouch=e=>{
     tapFromTouch(e);
+    if(fingerPan&&!touchById(e.touches,fingerPan.id)){
+      if(fingerPanRaf&&e.type==='touchend'){
+        cancelAnimationFrame(fingerPanRaf);
+        applyFingerPan();
+      }
+      stopFingerPan();
+    }
     const ps=pinchState;
     if(ps&&(!touchById(e.touches,ps.id0)||!touchById(e.touches,ps.id1)))endPinch(e.type!=='touchcancel');
     if(e.touches.length===0){
-      const wasNavigating=multiTouchLock;
       activeTouches.clear();
       stylusPointerId=null;
       multiTouchLock=false;
@@ -2320,6 +2535,26 @@ try{
         disposePdf();
       }else if(m.type==='pdfBlock'){
         receivePdfBlock(m.request,m.offset,m.data);
+      }else if(m.type==='cover'){
+        if(loadingTask||m.session!==readerSession)return;
+        const doc=await openPdf(m.length);
+        if(disposed||!doc)return;
+        const total=doc.numPages||1;
+        const target=Math.max(1,Math.min(Number(m.page)||1,total));
+        const p=await doc.getPage(target);
+        const rot=(p.rotate+360)%360;
+        const base=p.getViewport({scale:1,rotation:rot});
+        const scale=Math.min(680/Math.max(1,base.width),1280/Math.max(1,base.height));
+        const view=p.getViewport({scale,rotation:rot});
+        const c=document.createElement('canvas');
+        c.width=Math.ceil(view.width);
+        c.height=Math.ceil(view.height);
+        const ctx=c.getContext('2d',{alpha:false});
+        ctx.fillStyle='#FFFFFF';
+        ctx.fillRect(0,0,c.width,c.height);
+        await p.render({canvasContext:ctx,viewport:view}).promise;
+        send('cover',{page:target,total,uri:c.toDataURL('image/jpeg',0.90)});
+        disposePdf();
       }else if(m.type==='load'){
         if(loadingTask||m.session!==readerSession)return;
         opening=true;
@@ -2347,10 +2582,14 @@ try{
         await renderSlot(slots[startPage-1]);
         if(disposed)return;
         if(!slots[startPage-1].rendered)throw new Error(`PDF açıldı ancak sayfa ${startPage} görüntülenemedi.`);
+        firstPaintAt=Date.now();
         opening=false;
         if(m.focus&&m.focus.page===startPage&&!pendingPage)focusMark(m.focus,false);
         else scrollToPage(pendingPage||startPage,false);
         pendingPage=null;
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        if(disposed)return;
+        stream.classList.remove('first-page');
         send('documentRendered');
         const [meta,outline]=await Promise.all([doc.getMetadata().catch(()=>null),doc.getOutline().catch(()=>[])]);
         if(disposed)return;
@@ -2364,7 +2603,7 @@ try{
         pageTone=m.tone==='dark'||m.tone==='sepia'?m.tone:'normal';
         document.documentElement.classList.toggle('tone-dark',pageTone==='dark');
         document.documentElement.classList.toggle('tone-sepia',pageTone==='sepia');
-        paintAllQuestionMarks();
+        for(const slot of renderedSlots)paintSlot(slot);
       }else if(m.type==='retryStart'){
         const page=m.page||currentPage,key=String(page),cur=pages[key]||[];
         if(!cur.length){send('attempts',{page,count:(archive[key]||[]).length,empty:true});return;}
@@ -2419,7 +2658,7 @@ try{
           for(const item of pages[String(slot.num)]||[])if(isVectorItem(item))renderItem(vctx,slot.view,item);
           octx.drawImage(vecCanvas,sx,sy,sw,sh,0,0,sw,sh);
           vecCanvas.width=vecCanvas.height=0;
-          octx.drawImage(slot.ink,sx,sy,sw,sh,0,0,sw,sh);
+          if(slot.ink.width>1)octx.drawImage(slot.ink,sx,sy,sw,sh,0,0,sw,sh);
         }
         send('cropData',{b64:out.toDataURL('image/png').split(',')[1],withInk:!!m.withInk});
       }else if(m.type==='questions'){
@@ -2444,6 +2683,7 @@ try{
         if(tool!=='select'&&selection){const p=selection.page;selection=null;paintSlot(slots[p-1]);send('selection',{page:0,item:null});}
         if(tool!=='select'&&!isLassoTool(tool))clearGroup();
         updateInputModes();
+        if(isTextTool(tool))ensureTextLayers();
       }else if(m.type==='props'){
         props={...props,...(m.props||{})};
       }else if(m.type==='view'){
@@ -2469,7 +2709,7 @@ try{
         cancelDraft();
         rotations[target]=((rotations[target]||0)+(m.delta||90)+360)%360;
         send('rotations',{rotations});
-        slot.rendered=false;thumbSent.delete(target);
+        slot.rendered=false;
         await renderSlot(slot,true);
         if(!thumbQueue.includes(target))thumbQueue.push(target);pumpThumbs();
       }else if(m.type==='upsertItem'){
@@ -2557,7 +2797,10 @@ try{
         activeSearchQuery=q;activeSearchPage=0;
         const results=[];
         if(q&&doc){
+          ensureTextLayers();
           for(let i=1;i<=doc.numPages;i++){
+            if(disposed||activeSearchQuery!==q)return;
+            if(i%5===0)await new Promise(resolve=>setTimeout(resolve,0));
             const p=await doc.getPage(i),tc=await p.getTextContent();
             const txt=tc.items.map(it=>it.str).join(' ');
             const idx=txt.toLowerCase().indexOf(q);
@@ -2567,14 +2810,17 @@ try{
             }
           }
         }
-        for(const s of slots)if(s.rendered)applySearchHighlightOnSlot(s);
+        if(disposed||activeSearchQuery!==q)return;
+        for(const s of renderedSlots)applySearchHighlightOnSlot(s);
         send('searchResults',{query:m.query||'',results});
       }else if(m.type==='focusSearchPage'){
         activeSearchPage=m.page||0;
         for(const s of slots)if(s.rendered)applySearchHighlightOnSlot(s);
         if(m.page)scrollToPage(m.page,true);
       }else if(m.type==='thumbs'){
-        for(const p of m.pages||[])if(!thumbSent.has(p)&&!thumbQueue.includes(p))thumbQueue.push(p);
+        // Drop pages that have already scrolled out of view.
+        thumbQueue.length=0;
+        for(const p of m.pages||[])if(p!==thumbInFlight&&!thumbQueue.includes(p))thumbQueue.push(p);
         pumpThumbs();
       }
     }catch(e){

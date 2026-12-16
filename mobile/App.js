@@ -20,8 +20,10 @@ import { BookCoverCapture } from './BookCoverCapture';
 import { duriLine, nextDuriVariant, rollEasterEgg } from './duri-dialogue';
 import { DURI_TOUR, DURI_TOUR_VERSION, DuriTourDetail, DuriTourOverlay } from './duri-tour';
 import { SetupCheck, SetupGuide, SetupProgress, useSetupMotion } from './setup-motion';
-import { PlusHomeShortcut, PlusPanel, PlusThemeEditor } from './plus-panel';
+import { PlusModal } from './plus-modal';
+import { PlusHomeShortcut, PlusScreen, PlusThemeEditor } from './plus-panel';
 import { applyPlusColors,isThemeColor,nextHomeTheme,readThemeLibrary } from './plus-theme';
+import { PlusThemeExample } from './plus-theme-example';
 import { usePlus } from './use-plus';
 import { countAnnotations, exportAnnotatedPdf, normalizeAnnotations } from './preview-model';
 import {
@@ -38,7 +40,7 @@ import { setOutfitPlus } from './duri-outfit';
 import { cancelNotification,clearExamCountdown,onNotificationOpen,scheduleExamCountdown,scheduleReview } from './notify';
 import {
   AmbientCanvas,BookCoverVisual,CoverPhotoEditor,coverStyleWith,BrandLockup,NotebookTemplatePreview,Button,COVER_THEMES,CategoryChip,Cover,DURI_NAME,EntryMotion,HeroArt,Mark,MascotBubble,
-  ProgressRing,ScrollLockContext,SplashPortal,SubjectPill,SurfaceWash,ThemeProvider,ThemeToggle,
+  ProgressRing,ScrollLockContext,SplashPortal,SubjectPill,SurfaceWash,ThemeProvider,MotionProvider,useMotionEnabled,ThemeToggle,
   haptic,s,subjectMeta,themes,useTheme
 } from './ui';
 import {
@@ -413,6 +415,20 @@ function FloatingPanel({title,onClose,children,footer,revealBackground=false,bot
   const {c:colors,s:styles,dark}=useTheme();
   const insets=useSafeAreaInsets();
   const scroll=useRef(null);
+  const motion=useMotionEnabled();
+  const opacity=useRef(new Animated.Value(1)).current;
+  const closing=useRef(false);
+  const [leaving,setLeaving]=useState(false);
+  useEffect(()=>()=>opacity.stopAnimation(),[opacity]);
+  function dismiss(){
+    if(closing.current)return;
+    if(!motion){onClose();return;}
+    closing.current=true;
+    setLeaving(true);
+    Keyboard.dismiss();
+    Animated.timing(opacity,{toValue:0,duration:135,easing:Easing.inOut(Easing.quad),useNativeDriver:true})
+      .start(({finished})=>{if(finished)onClose();});
+  }
   function revealInput(event){
     const height=event.nativeEvent.layout.height;
     const input=TextInput.State.currentlyFocusedInput();
@@ -426,16 +442,17 @@ function FloatingPanel({title,onClose,children,footer,revealBackground=false,bot
   }
   const [scrollOn,setScrollOn]=useState(true);
   const scrollLock=useMemo(()=>({lock:()=>setScrollOn(false),unlock:()=>setScrollOn(true)}),[]);
-  return <View style={[StyleSheet.absoluteFill,{zIndex:80,elevation:16}]} accessibilityViewIsModal>
+  return <Animated.View style={[StyleSheet.absoluteFill,{zIndex:80,elevation:16,opacity}]}
+    pointerEvents={leaving?'box-only':'auto'} accessibilityViewIsModal>
     <Pressable style={[StyleSheet.absoluteFill,{backgroundColor:revealBackground?'transparent':'rgba(16,9,26,0.48)'}]}
-      onPress={onClose} accessible={false} importantForAccessibility="no"/>
+      onPress={dismiss} accessible={false} importantForAccessibility="no"/>
     <KeyboardAvoidingView pointerEvents="box-none" style={{flex:1,alignItems:'center',justifyContent:bottom?'flex-end':'center',padding:16}}
       behavior="padding" keyboardVerticalOffset={insets.top}>
       <EntryMotion style={{width:'100%',maxWidth:470,maxHeight:'88%',flexShrink:1,borderRadius:24,padding:15,
         gap:12,backgroundColor:colors.paper,borderWidth:1,borderColor:colors.edge,boxShadow:dark?'0 16px 48px #10091A80':'0 16px 48px #291D3540'}}>
         <View style={styles.between}>
           <Text accessibilityRole="header" style={[styles.title,{flex:1}]}>{title}</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="Kapat" onPress={onClose}
+          <Pressable accessibilityRole="button" accessibilityLabel="Kapat" onPress={dismiss}
             style={({pressed})=>[{width:40,height:40,borderRadius:14,alignItems:'center',justifyContent:'center',backgroundColor:colors.lavender},pressed&&styles.pressed]}>
             <X size={19} color={colors.plum}/>
           </Pressable>
@@ -447,7 +464,7 @@ function FloatingPanel({title,onClose,children,footer,revealBackground=false,bot
         {footer}
       </EntryMotion>
     </KeyboardAvoidingView>
-  </View>;
+  </Animated.View>;
 }
 
 function CategoryEditor({names,kind,onAdd,onDelete,selected,onPick,lockedNames=[]}){
@@ -504,38 +521,14 @@ function CategoryEditor({names,kind,onAdd,onDelete,selected,onPick,lockedNames=[
   </EntryMotion>;
 }
 
-const PLUS_SAMPLES=[
-  {name:'Orman',ink:'#155949',paper:'#E2F6EB',accent:'#238263'},
-  {name:'Gün batımı',ink:'#782F29',paper:'#FFE8DC',accent:'#BA4737'},
-  {name:'Gece',ink:'#F2EFFF',paper:'#282445',accent:'#BEA7FF'},
-];
-
 function PlusThemeSample({active=false}){
-  const [sample,setSample]=useState(PLUS_SAMPLES[0]);
-  const {s}=useTheme();
-  return <View style={{borderRadius:20,backgroundColor:sample.paper,padding:16,gap:10}}>
-    <View style={{flexDirection:'row',alignItems:'center',gap:8}}>
-      <Sparkles size={19} color={sample.ink}/>
-      <Text style={[s.field,{color:sample.ink,flex:1}]}>DersPDF Plus</Text>
-      <Palette size={19} color={sample.ink}/>
-    </View>
-    <Text style={[s.title,{color:sample.ink}]}>Kendi temanı oluştur</Text>
-    <Text style={[s.bodyText,{color:sample.ink}]}>{active?'Ana ekranda Temalarım’dan kendi renklerini seçip kaydedebilirsin.':'Plus ile arka plan ve vurgu renklerini seç, temalarını ayrı adlarla kaydet.'}</Text>
-    <View style={s.row}>
-      {PLUS_SAMPLES.map(option=><Pressable key={option.name} accessibilityRole="button"
-        accessibilityLabel={option.name+' temasını örnekte göster'} accessibilityState={{selected:sample===option}}
-        onPress={()=>{haptic.pick();setSample(option);}}
-        style={({pressed})=>[{width:44,height:44,padding:4,borderRadius:22,borderWidth:2,
-          borderColor:sample===option?sample.ink:'transparent'},pressed&&s.pressed]}>
-        <View style={{flex:1,borderRadius:18,backgroundColor:option.accent,alignItems:'center',justifyContent:'center'}}>
-          {sample===option&&<Check size={18} color={option.paper} strokeWidth={3}/>}
-        </View>
-      </Pressable>)}
-      <Text style={[s.meta,{color:sample.ink,flexShrink:1}]}>Örnek · {sample.name}</Text>
-    </View>
+  const {c,s}=useTheme();
+  return <View style={{borderRadius:20,backgroundColor:c.lavender,padding:14,gap:8}}>
+    <Text style={s.field}>Plus ile kendi teman</Text>
+    <Text style={s.bodyText}>{active?'Temalarım’dan kendi renklerini seçip kaydedebilirsin.':'İki görünümü karşılaştır, sonra kendi renklerini dene.'}</Text>
+    <PlusThemeExample/>
   </View>;
 }
-
 function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDeleteCategory,onAddTag,covered,plusActive}){
   const {c:tc,dark,s:ts}=useTheme();
   const layout=useMemo(()=>tc===themes[theme]?LAYOUT_STYLES[theme]:makeLayout(tc),[tc,theme]);
@@ -1042,7 +1035,7 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
               style={({pressed})=>[layout.stepperBtn,layout.wizardStepper,selectedDayMinutes===0&&{opacity:0.45},pressed&&ts.pressed]}>
               <Minus size={17} color={tc.plum}/>
             </Pressable>
-            <View style={layout.dayDetailsReadout}>
+            <EntryMotion onChangeOnly motionKey={selectedDayIdx} style={layout.dayDetailsReadout}>
               <Text style={ts.meta}>{selectedDay.name}</Text>
               <Animated.View style={{transform:[{scale:dayPopAnim}]}}>
                 <Text style={ts.field} accessibilityLiveRegion="polite">{formatMinutes(selectedDayMinutes)}</Text>
@@ -1050,7 +1043,7 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
               <Button size="large" title="Dinlenme günü" icon={Moon} quiet style={[layout.wizardAction,layout.restDayButton,selectedDayMinutes!==0&&ts.quiet]}
                 selected={selectedDayMinutes===0} hapticType="pick"
                 onPress={()=>changeDraftDay(selectedDayIdx,selectedDayMinutes===0?(draftMinutes||DEFAULT_SETUP_MINUTES):0)}/>
-            </View>
+            </EntryMotion>
             <Pressable accessibilityRole="button" accessibilityLabel={selectedDay.name+' süresini 1 dakika artır'}
               disabled={selectedDayMinutes===1440}
               onPress={()=>{haptic.pick();changeDraftDay(selectedDayIdx,selectedDayMinutes+1);}}
@@ -1138,7 +1131,7 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
           <Text style={[ts.meta,layout.center]}>İstersen hemen ekle, istersen doğrudan başla</Text>
         </Pressable>
 
-        {stagedAsset&&<View style={layout.stagedBox}>
+        {stagedAsset&&<EntryMotion style={layout.stagedBox}>
           <View style={ts.book}><Cover seed={stagedAsset.name.length}/><Text numberOfLines={2} style={[ts.bookTitle,{flex:1}]}>{stagedAsset.name}</Text></View>
           <Text style={layout.subLabel}>Hangi derse eklensin?</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
@@ -1147,7 +1140,7 @@ function SetupWizard({data,theme,onSelectTheme,onFinish,onCancel,canCancel,onDel
           {bookSub==='+'?<View style={ts.row}><Switch trackColor={{true:tc.plumBright}} value={bookCounts} onValueChange={setBookCounts}/><Text style={[ts.bodyText,layout.flex]}>Çalışma süresine dahil et</Text></View>:
           <Button size="large" style={layout.wizardAction} title={bookTag||'Genel'} icon={ChevronDown} onPress={()=>setTagEditor('book')}/>}
           <Button size="large" style={layout.wizardAction} title="Kitaplığa ekle" icon={Check} primary onPress={publishStagedBook}/>
-        </View>}
+        </EntryMotion>}
 
         {addedBooks.length>0&&<View style={{gap:6}}>
           {addedBooks.map((b,i)=><View key={`${b.name}-${i}`} style={layout.planItem}>
@@ -2207,19 +2200,20 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
     </View>
   </View>;
 
+  const questionInk=tc.plumBright==="#58CC02"?"#173508":"#FFFFFF";
   const progress=<View style={ts.section}>
-    {plus.active&&<Pressable accessibilityRole="button" accessibilityLabel={`Takıldığım Sorular, ${questionList.length}`}
-      onPress={()=>{haptic.tap();setForm('stuck');}}
+    <Pressable accessibilityRole="button" accessibilityLabel={plus.active?`Takıldığım Sorular, ${questionList.length}`:"Takıldığım Sorular, Plus ile aç"}
+      onPress={()=>{haptic.tap();if(plus.active)setForm('stuck');else openPlusForm('plus',null);}}
       style={({pressed})=>[{flexDirection:'row',alignItems:'center',gap:10,alignSelf:'flex-start',minHeight:50,paddingLeft:8,paddingRight:14,paddingVertical:7,
         borderRadius:20,borderWidth:1.5,borderBottomWidth:5,borderColor:tc.plumBright,borderBottomColor:tc.plumEdge,backgroundColor:tc.plumBright},pressed&&ts.pressed]}>
       <View style={{width:34,height:34,borderRadius:12,backgroundColor:'rgba(255,255,255,0.22)',alignItems:'center',justifyContent:'center'}}>
-        <HelpCircle size={18} color="#FFFFFF" strokeWidth={2.3}/>
+        <HelpCircle size={18} color={questionInk} strokeWidth={2.3}/>
       </View>
-      <Text style={{color:'#FFFFFF',fontSize:15,fontWeight:'800',letterSpacing:0.1}}>Takıldığım Sorular</Text>
+      <Text style={{color:questionInk,fontSize:15,fontWeight:'800',letterSpacing:0.1}}>Takıldığım Sorular</Text>
       <View style={{minWidth:26,height:24,paddingHorizontal:8,borderRadius:12,backgroundColor:tc.apricot,alignItems:'center',justifyContent:'center'}}>
-        <Text style={{color:tc.selectedInk,fontSize:12,fontWeight:'900',fontVariant:['tabular-nums']}}>{questionList.length}</Text>
+        {plus.active?<Text style={{color:"#291D35",fontSize:12,fontWeight:'900',fontVariant:['tabular-nums']}}>{questionList.length}</Text>:<Lock size={14} color="#291D35"/>}
       </View>
-    </Pressable>}
+    </Pressable>
     <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
       {memory.reviews.length>0&&<QuickPill icon={Repeat} label="Tekrarlar" count={dueReviews.length||memory.reviews.length} alert={dueReviews.length>0} onPress={()=>{haptic.tap();setForm('reviews');}}/>}
       <View ref={tourTargets.exams} collapsable={false}><QuickPill icon={Trophy} label="Deneme sonuçları" onPress={()=>{haptic.tap();setForm('exams');}}/></View>
@@ -2289,7 +2283,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
         <Text style={ts.meta}>Henüz çalışma kaydı yok. Bir PDF açıp çalışmaya başla.</Text>
       </View>:
       <View style={{gap:10}}>
-        <View style={layout.goalGrid}>
+        <EntryMotion onChangeOnly motionKey={showAllGoals} from="fade" style={layout.goalGrid}>
           {visibleGoals.map(item=>{
             const goalMs=item.todayGoalMin*60000;
             const pct=goalMs>0?Math.min(100,Math.floor(item.ms*100/goalMs)):0;
@@ -2318,7 +2312,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
               </View>
             </Pressable>;
           })}
-        </View>
+        </EntryMotion>
         {breakdown.length>6&&<Button title={showAllGoals?'Daha az göster':`Tümünü gör (+${breakdown.length-6} hedef)`} quiet onPress={()=>setShowAllGoals(v=>!v)}/>}
       </View>)}
 
@@ -2401,6 +2395,8 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
   const closeForm=()=>{Keyboard.dismiss();setForm(null);setEditingBook(null);setCustomTag(false);setGoalTagEditorOpen(false);setGoalDetailOpen(false);};
   const cfg=data.settings;
   const plusForm=form==='plus'||form==='plus-theme';
+  // Plus vitrini tam ekran açılır; aktif aboneliğde tema düzenleyici normal panelde kalır.
+  const plusScreenOpen=form==='plus'||((form==='plus-theme'||form==='stuck')&&!plus.active);
   const plusDestination=plus.active?'plus-theme':'plus';
   const plusShortcut=!plus.active&&<PlusHomeShortcut onPress={()=>{
     haptic.tap();
@@ -2412,14 +2408,17 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
   const currentAppearance=activeProfile
     ?{mode:theme,id:activeProfile.id,color:[activeProfile.colors?.accent,activeProfile.colors?.background].find(isThemeColor)}
     :{mode:theme};
-  const openHomeThemes=()=>{haptic.tap();openPlusForm('plus-theme',null);};
+  const openHomeThemes=()=>{haptic.tap();openPlusForm(plusDestination,null);};
   const homeThemeControls=<View style={layout.mastThemeGroup}>
     <ThemeToggle onToggle={onChangeTheme} next={nextAppearance} current={currentAppearance}/>
-    {plus.active&&(width>=1000?<Button title="Temalarım" icon={Palette} onPress={()=>openPlusForm('plus-theme',null)}/>:
-      <Pressable accessibilityRole="button" accessibilityLabel="Temalarım" onPress={openHomeThemes}
+    {plus.active&&width>=1000?<Button title="Temalarım" icon={Palette} onPress={()=>openPlusForm('plus-theme',null)}/>:
+      <Pressable accessibilityRole="button" accessibilityLabel={plus.active?"Temalarım":"Temalarım, Plus ile aç"} onPress={openHomeThemes}
         style={({pressed})=>[layout.setupBtn,pressed&&ts.pressed]}>
         <Palette size={18} color={tc.plum}/>
-      </Pressable>)}
+        {!plus.active&&<View style={{position:'absolute',right:-3,bottom:-3,padding:3,borderRadius:9,backgroundColor:tc.apricot}}>
+          <Lock size={12} color="#291D35"/>
+        </View>}
+      </Pressable>}
   </View>;
   const settingsBody=<>
     <View style={ts.card}>
@@ -2510,7 +2509,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
           {customSubject&&<TextInput style={ts.input} accessibilityLabel="Yeni ders adı" placeholder="Yeni ders adı" placeholderTextColor={tc.muted} value={subject} onChangeText={setSubject} maxLength={60}/>}
         </View>
 
-        {(subject.trim()!=='+'||form!=='goal')&&<View style={ts.card}>
+        {(subject.trim()!=='+'||form!=='goal')&&<EntryMotion onChangeOnly motionKey={subject.trim()==='+'} style={ts.card}>
           {subject.trim()==='+'?
           <View style={ts.row}><Switch accessibilityLabel="Çalışma süresine dahil et" trackColor={{true:tc.plumBright}} value={counts} onValueChange={v=>{haptic.pick();setCounts(v);}}/><Text style={[ts.bodyText,layout.flex]}>Çalışma süresine ve + alanı hedefine dahil et</Text></View>:
           <>
@@ -2528,15 +2527,15 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
               {form==='goal'&&<Button title="Yeni alt kategori" icon={Plus} hapticType="pick" selected={customTag}
                 onPress={()=>{setCustomTag(v=>!v);setNewTagName('');}}/>}
             </ScrollView>
-            {form==='goal'&&customTag&&<View style={layout.inlineAdd}>
+            {form==='goal'&&customTag&&<EntryMotion from="top" style={layout.inlineAdd}>
               <TextInput style={[ts.input,layout.flex]} autoFocus accessibilityLabel="Yeni alt kategori adı"
                 placeholder="Alt kategori adı (ör. Problemler)" placeholderTextColor={tc.muted}
                 value={newTagName} onChangeText={setNewTagName} maxLength={60}
                 returnKeyType="done" onSubmitEditing={()=>{if(newTagName.trim())addCustomGoalTag(newTagName);}}/>
               <Button title="Ekle" icon={Plus} primary disabled={!newTagName.trim()} onPress={()=>addCustomGoalTag(newTagName)}/>
-            </View>}
+            </EntryMotion>}
           </>}
-        </View>}
+        </EntryMotion>}
 
         {form==='goal'&&(() => {
           const currMin=Math.max(0,(parseInt(goalHours||'0',10)||0)*60+(parseInt(goalMins||'0',10)||0));
@@ -2599,13 +2598,13 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
                     style={({pressed})=>[layout.stepperBtn,selDayMin===0&&{opacity:0.45},pressed&&ts.pressed]}>
                     <Minus size={17} color={tc.plum}/>
                   </Pressable>
-                  <View style={layout.dayDetailsReadout}>
+                  <EntryMotion onChangeOnly motionKey={goalSelectedDayIdx} style={layout.dayDetailsReadout}>
                     <Text style={ts.meta}>{selDay.name} · gün seçmek için yukarıdaki güne dokun</Text>
                     <Text style={ts.field}>{selDayMin>0?formatMinutes(selDayMin):'Dinlenme (0 dk)'}</Text>
                     <Button title="Dinlenme günü" icon={Moon} quiet style={[layout.restDayButton,selDayMin!==0&&ts.quiet]}
                       selected={selDayMin===0} hapticType="pick"
                       onPress={()=>changeSingleGoalDay(goalSelectedDayIdx,selDayMin===0?Math.max(15,currMin):0)}/>
-                  </View>
+                  </EntryMotion>
                   <Pressable accessibilityRole="button" accessibilityLabel={selDay.name+' süresini 1 dakika artır'}
                     disabled={selDayMin===1440}
                     onPress={()=>{haptic.pick();changeSingleGoalDay(goalSelectedDayIdx,selDayMin+1);}}
@@ -2625,9 +2624,9 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
                 <View style={ts.row}>{goalRemOn?<Bell size={16} color={tc.plum}/>:<BellOff size={16} color={tc.muted}/>}<Text style={ts.field}>Hatırlatma (hedef tamamlanmadıysa)</Text></View>
                 <Switch trackColor={{true:tc.plumBright}} value={goalRemOn} onValueChange={v=>{haptic.pick();setGoalRemOn(v);}}/>
               </View>
-              {goalRemOn&&<ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
+              {goalRemOn&&<EntryMotion from="top"><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={layout.filterRow}>
                 {REMINDER_TIMES.map(t=><Button key={t} title={t} hapticType="pick" selected={goalRemTime===t} onPress={()=>setGoalRemTime(t)}/>)}
-              </ScrollView>}
+              </ScrollView></EntryMotion>}
             </View>
           </View>;
         })()}
@@ -2872,10 +2871,10 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
             </View>
 
             {shareProgress&&<TransferProgress upload {...shareProgress}/>}
-            {!!shareLink&&<View style={layout.qrCard}>
+            {!!shareLink&&<EntryMotion style={layout.qrCard}>
               <View style={layout.qrBox}><QRCode value={shareLink} size={156} quietZone={10}/></View>
               <Text style={[ts.meta,layout.center]}>Aynı Wi-Fi ağındaki arkadaşın Expo Go ile QR’ı okutup açabilir.</Text>
-            </View>}
+            </EntryMotion>}
 
             <View style={ts.row}>
               <Button title={shareBusy?'Hazırlanıyor…':'QR ile paylaş'} icon={QrCode} primary disabled={shareBusy} onPress={()=>executeHomeShare(true)}/>
@@ -2936,7 +2935,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
       <Button title={nbBusy?'Hazırlanıyor…':'Devam et'} icon={NotebookPen} primary disabled={nbBusy||!nbName.trim()} onPress={makeNotebook}/>
     </FloatingPanel>}
 
-    {form==='stuck'&&<FloatingPanel key="stuck" title="Takıldığım Sorular" onClose={closeForm} footer={null}>
+    {form==='stuck'&&plus.active&&<FloatingPanel key="stuck" title="Takıldığım Sorular" onClose={closeForm} footer={null}>
       {questionList.length===0?<View style={{alignItems:'center',gap:10,paddingVertical:18}}>
         <View style={{width:56,height:56,borderRadius:20,backgroundColor:tc.lavender,alignItems:'center',justifyContent:'center'}}>
           <HelpCircle size={26} color={tc.plum}/>
@@ -3017,7 +3016,11 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
         <View style={{flex:1,gap:2}}><Text style={ts.field}>{title}</Text><Text style={ts.meta}>{description}</Text></View>
       </View>)}
     </FloatingPanel>}
-    {form&&form!=='plus-intro'&&form!=='notebook'&&form!=='stuck'&&form!=='reviews'&&form!=='exams'&&form!=='recap'&&form!=='room'&&<FloatingPanel key={form} title={form==='settings'?'Koçluk ayarları ve tema':form==='feedback'?'Geri bildirim':
+    {plusScreenOpen&&<PlusModal onClose={closePlusForm}>
+      {({close,dismiss})=><PlusScreen plus={plus} inviteCode={pendingInvite?.code} onInviteAccepted={onInviteAccepted}
+        onBack={close} onEditTheme={()=>dismiss(()=>setForm('plus-theme'))}/>}
+    </PlusModal>}
+    {form&&form!=='plus-intro'&&form!=='notebook'&&form!=='stuck'&&form!=='reviews'&&form!=='exams'&&form!=='recap'&&form!=='room'&&!plusScreenOpen&&<FloatingPanel key={form} title={form==='settings'?'Koçluk ayarları ve tema':form==='feedback'?'Geri bildirim':
       form==='plus'?'DersPDF Plus':form==='plus-theme'?'Temalarım':formTitle} revealBackground={form==='plus-theme'} bottom={form==='plus-theme'&&!wide}
       onClose={plusForm?closePlusForm:form==='feedback'?()=>{Keyboard.dismiss();setForm('settings');}:closeForm}
       footer={form==='settings'||form==='feedback'||plusForm?null:editorActions}>
@@ -3027,8 +3030,7 @@ function Home({theme,readerColors,onChangeTheme,onPreviewSplash,setupCovered,plu
         form==='plus-theme'&&plus.active?<PlusThemeEditor key={theme} mode={theme}
           profiles={themeLibrary.profiles} activeId={themeLibrary.activeId}
           onSelect={themeActions.select} onDelete={themeActions.remove}
-          onPreview={themeActions.preview} onSave={themeActions.create}/>:plusForm?<PlusPanel plus={plus} inviteCode={pendingInvite?.code} onInviteAccepted={onInviteAccepted}
-          onEditTheme={()=>setForm('plus-theme')}/>:editorBody}
+          onPreview={themeActions.preview} onSave={themeActions.create}/>:editorBody}
     </FloatingPanel>}
     {goalTagEditorOpen&&form==='goal'&&<FloatingPanel title="Alt kategori seç ve yönet" onClose={()=>{Keyboard.dismiss();setGoalTagEditorOpen(false);}}>
       <CategoryEditor kind="tag" names={tags} selected={tag}
@@ -3183,7 +3185,7 @@ export default function App(){
     if(current?.uri)releaseCapture(current.uri);
   },[opacity]);
 
-  return <ThemeProvider mode={theme} colors={colors}>
+  return <MotionProvider><ThemeProvider mode={theme} colors={colors}>
     <StatusBar barStyle={theme==='dark'?'light-content':'dark-content'}/>
     <View style={{flex:1,backgroundColor:colors.canvas}}>
       <View ref={screen} collapsable={false} style={{flex:1,backgroundColor:colors.canvas}}>
@@ -3206,5 +3208,5 @@ export default function App(){
       </Animated.View>}
       {showSplash&&<SplashPortal onDone={()=>setShowSplash(false)}/>}
     </View>
-  </ThemeProvider>;
+  </ThemeProvider></MotionProvider>;
 }

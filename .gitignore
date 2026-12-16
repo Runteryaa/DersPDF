@@ -5,3 +5,4 @@ mobile/pdf.reader
 .env
 .env.*
 derspdf-plus.sqlite*
+/android/app/debug.keystore

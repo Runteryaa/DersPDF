@@ -1,14 +1,16 @@
 # DersPDF Plus kurulumu
 
-Plus, RevenueCat üzerinden tek seferlik satın alımla veya doğrulanmış bir Plus hesabının ödülleriyle açılır. Üç kabul edilmiş davet ya da beş tamamlanmış ödüllü video yeterlidir. İki yolun ilerlemesi ayrı gösterilir.
+Plus, RevenueCat üzerinden aylık veya yıllık abonelikle açılır. Doğrulanmış bir hesapta ücretsiz süre de kazanılır: her 3 kabul edilen davet davet edene 14 gün, her 5 tamamlanmış ödüllü video izleyene 7 gün ekler. Süreler üst üste biner. Ödül sayaçları her ödülden sonra sıfırlanır ve tekrar başlar.
 
 ## Satın alma
 
-1. App Store Connect ve Google Play Console’da tek seferlik, tüketilemeyen Plus ürününü oluştur ve fiyatını belirle.
-2. RevenueCat’te ürünleri `derspdf_plus` yetkisine bağla. Etkin sunumda paketi **Lifetime** olarak ekle. Uygulama fiyatı mağazadan alır.
+1. App Store Connect ve Google Play Console’da otomatik yenilenen abonelik ürünlerini oluştur: bir aylık ve bir yıllık plan. Fiyatları mağazadan belirle.
+2. RevenueCat’te ürünleri `derspdf_plus` yetkisine bağla. Etkin sunumun paketlerine **Monthly** ve **Annual** paketlerini ekle. Uygulama fiyatı ve dönemi mağazadan alır.
 3. Derleme ortamına `EXPO_PUBLIC_REVENUECAT_IOS_KEY` ve `EXPO_PUBLIC_REVENUECAT_ANDROID_KEY` değişkenlerine platforma ait herkese açık SDK anahtarlarını gir. Satın alım ve geri yüklemeyi mağaza test hesabıyla, yerel uygulama derlemesinde dene.
 
 ## Davet ve video ödülleri
+
+Testleri `node --test tests/plus.test.cjs` ile çalıştırabilirsin.
 
 1. Supabase Auth’ta e-posta girişi ve kayıt aç. Giriş ve kayıt e-postalarında sayısal kodu göstermek için `{{ .Token }}` kullan. Gerçek e-posta teslimatı için sağlayıcını ve hız sınırlarını yapılandır.
 2. Ödül servisini kalıcı SQLite diski olan bir sunucuda HTTPS üzerinden yayınla. Sunucu değişkenlerini ayarla ve Node.js 24 ile `node server/plus.cjs` çalıştır.

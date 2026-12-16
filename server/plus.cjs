@@ -2,8 +2,12 @@ const http = require('node:http');
 const { randomBytes, randomUUID, verify } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
+// Ödüller tekrarlanır: her 3 kabul edilen davet davet edene INVITE_REWARD_DAYS, her 5 tamamlanan video izleyene AD_REWARD_DAYS ekler.
 const INVITES_NEEDED = 3;
 const ADS_NEEDED = 5;
+const INVITE_REWARD_DAYS = 14;
+const AD_REWARD_DAYS = 7;
+const DAY = 24 * 60 * 60 * 1000;
 const KEY_URL = 'https://www.gstatic.com/admob/reward/verifier-keys.json';
 const TICKET_WINDOW = 30 * 60 * 1000;
 const CALLBACK_WINDOW = 3 * 24 * 60 * 60 * 1000;
@@ -43,6 +47,10 @@ function createPlusServer({ database, authUrl, authKey, adUnits=[], request=fetc
     CREATE TABLE IF NOT EXISTS ad_rewards (transaction_id TEXT PRIMARY KEY, ticket TEXT UNIQUE NOT NULL, member TEXT NOT NULL REFERENCES members(id));
     CREATE INDEX IF NOT EXISTS ad_rewards_by_member ON ad_rewards(member);
   `);
+  // Eski kurulumlarda Plus süresi kolonu yoksa eklenir (kalıcı Plus artık kullanılmıyor).
+  if (!db.prepare('PRAGMA table_info(members)').all().some(column => column.name === 'plus_until')) {
+    db.exec('ALTER TABLE members ADD COLUMN plus_until INTEGER NOT NULL DEFAULT 0');
+  }
 
   const memberById = db.prepare('SELECT id,invite_code FROM members WHERE id=?');
   const register = db.prepare('INSERT OR IGNORE INTO members(id,invite_code) VALUES (?,?)');
@@ -55,6 +63,8 @@ function createPlusServer({ database, authUrl, authKey, adUnits=[], request=fetc
   const findTicket = db.prepare('SELECT member,issued_at FROM ad_tickets WHERE id=?');
   const saveReward = db.prepare('INSERT INTO ad_rewards(transaction_id,ticket,member) VALUES (?,?,?) ON CONFLICT DO NOTHING');
   const pruneTickets = db.prepare('DELETE FROM ad_tickets WHERE issued_at<?');
+  const getPlusUntil = db.prepare('SELECT plus_until FROM members WHERE id=?');
+  const setPlusUntil = db.prepare('UPDATE members SET plus_until=? WHERE id=?');
   let keys,keysUntil=0,loadingKeys;
 
   async function auth(path, options={}) {
@@ -88,14 +98,28 @@ function createPlusServer({ database, authUrl, authKey, adUnits=[], request=fetc
     return member;
   }
 
+  // Süre üst üste biner: aktif bir süre varsa bitişine, yoksa şimdiye eklenir.
+  function grantPlus(memberId, days) {
+    const now = Date.now();
+    const current = getPlusUntil.get(memberId)?.plus_until || 0;
+    setPlusUntil.run(Math.max(now, current) + days * DAY, memberId);
+  }
+
   function memberStatus(member) {
-    const invites=countInvites.get(member.id).count;
-    const ads=countAds.get(member.id).count;
+    const now = Date.now();
+    const invites = countInvites.get(member.id).count;
+    const ads = countAds.get(member.id).count;
+    const plusUntil = getPlusUntil.get(member.id)?.plus_until || 0;
+    const active = plusUntil > now;
     return {
       inviteCode:member.invite_code,
       inviteAccepted:!!acceptedInvite.get(member.id),
-      invites,ads,invitesNeeded:INVITES_NEEDED,adsNeeded:ADS_NEEDED,
-      plus:invites>=INVITES_NEEDED||ads>=ADS_NEEDED,
+      invites,ads,
+      invitesNeeded:INVITES_NEEDED,adsNeeded:ADS_NEEDED,
+      // Bir sonraki ödüle kalan ilerleme (0..target-1).
+      invitesProgress:invites%INVITES_NEEDED,adsProgress:ads%ADS_NEEDED,
+      inviteRewardDays:INVITE_REWARD_DAYS,adRewardDays:AD_REWARD_DAYS,
+      plus:active,plusUntil:active?plusUntil:0,
     };
   }
 
@@ -147,7 +171,9 @@ function createPlusServer({ database, authUrl, authKey, adUnits=[], request=fetc
     const issued=findTicket.get(ticket);
     if (!issued||issued.member!==userId||time<issued.issued_at-60000||
       time>issued.issued_at+TICKET_WINDOW) fail(400,'Ödül oturumu geçersiz.');
-    saveReward.run(tx,ticket,issued.member);
+    const saved=saveReward.run(tx,ticket,issued.member);
+    // Aynı işlem iki kez gelirse (ON CONFLICT) ödül yeniden verilmez.
+    if (saved.changes===1&&countAds.get(issued.member).count%ADS_NEEDED===0) grantPlus(issued.member,AD_REWARD_DAYS);
   }
 
   async function route(req) {
@@ -187,8 +213,9 @@ function createPlusServer({ database, authUrl, authKey, adUnits=[], request=fetc
       if (!/^[0-9A-F]{10}$/.test(code)) fail(400,'Davet kodunu kontrol et.');
       const inviter=findInviter.get(code);
       if (!inviter||inviter.id===member.id) fail(400,'Bir arkadaşının geçerli davet kodunu gir.');
-      accept.run(member.id,inviter.id);
+      const accepted=accept.run(member.id,inviter.id);
       if (acceptedInvite.get(member.id)?.inviter!==inviter.id) fail(409,'Bu hesap başka bir daveti kullanmış.');
+      if (accepted.changes===1&&countInvites.get(inviter.id).count%INVITES_NEEDED===0) grantPlus(inviter.id,INVITE_REWARD_DAYS);
       return memberStatus(member);
     }
     if (req.method==='POST'&&url.pathname==='/reward/ticket') {

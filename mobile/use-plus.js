@@ -4,15 +4,22 @@ import * as SecureStore from 'expo-secure-store';
 import { ENTITLEMENT, adsAvailable, clearRewardSession, playRewardedAd, purchaseAvailable, purchaseStore,
   readRewardSession, rewardRequest, rewardsAvailable, saveRewardSession } from './plus-services';
 
-const REWARD_CACHE='derspdf.plus.earned';
+const REWARD_CACHE='derspdf.plus.until';
 const messageOf=error=>error?.message||'İşlem tamamlanamadı. Biraz sonra tekrar dene.';
 const confirmationDelay=()=>new Promise(resolve=>setTimeout(resolve,1700));
 
+const PACKAGE_ORDER=['MONTHLY','ANNUAL'];
+function sortPackages(list){
+  return [...list].sort((a,b)=>(PACKAGE_ORDER.indexOf(a.packageType)+1||99)-(PACKAGE_ORDER.indexOf(b.packageType)+1||99));
+}
+
 export function usePlus(){
   const [storePlus,setStorePlus]=useState(false);
-  const [rewardPlus,setRewardPlus]=useState(false);
+  // Ödül Plus'ının bitiş zamanı (epoch ms). 0: ödül Plus'ı yok.
+  const [rewardUntil,setRewardUntil]=useState(0);
+  const [tick,setTick]=useState(0);
   const [preview,setPreview]=useState(false);
-  const [offer,setOffer]=useState(null);
+  const [packages,setPackages]=useState([]);
   const [account,setAccount]=useState(null);
   const [busy,setBusy]=useState(null);
   const [message,setMessage]=useState('');
@@ -41,7 +48,7 @@ export function usePlus(){
           if(refreshError.status===401&&sessionRef.current===initial){
             sessionRef.current=null;
             setAccount(null);
-            setRewardPlus(false);
+            setRewardUntil(0);
             await Promise.all([clearRewardSession(),SecureStore.deleteItemAsync(REWARD_CACHE)]);
           }
           throw refreshError;
@@ -52,10 +59,10 @@ export function usePlus(){
         status=await rewardRequest('/me',{accessToken:auth.accessToken});
       }
       if(sessionRef.current!==auth)return null;
-      await SecureStore.setItemAsync(REWARD_CACHE,status.plus?'yes':'no');
+      await SecureStore.setItemAsync(REWARD_CACHE,String(status.plusUntil||0));
       if(sessionRef.current!==auth)return null;
       setAccount(status);
-      setRewardPlus(status.plus===true);
+      setRewardUntil(status.plus===true?Number(status.plusUntil)||0:0);
       return status;
     })().finally(()=>{refresh.current=null;});
     return refresh.current;
@@ -71,13 +78,13 @@ export function usePlus(){
       const [info,offers]=await Promise.allSettled([sdk.getCustomerInfo(),sdk.getOfferings()]);
       if(!active)return;
       if(info.status==='fulfilled')updatePurchase(info.value);
-      if(offers.status==='fulfilled')setOffer(offers.value.current?.lifetime||null);
+      if(offers.status==='fulfilled')setPackages(sortPackages(offers.value.current?.availablePackages||[]));
     }).catch(()=>{});
     if(rewardsAvailable){
       Promise.all([readRewardSession(),SecureStore.getItemAsync(REWARD_CACHE)]).then(([session,cached])=>{
         if(!active||!session||sessionRef.current)return;
         sessionRef.current=session;
-        setRewardPlus(cached==='yes');
+        setRewardUntil(Number(cached)||0);
         return refreshAccount();
       }).catch(()=>{});
     }
@@ -92,6 +99,15 @@ export function usePlus(){
       app.remove();
     };
   },[refreshAccount,updatePurchase]);
+
+  // Süre bitince ekran kendiliğinden kapansın diye bitiş anında yeniden çizilir.
+  useEffect(()=>{
+    if(!rewardUntil)return;
+    const wait=rewardUntil-Date.now();
+    if(wait<=0){setTick(value=>value+1);return;}
+    const timer=setTimeout(()=>setTick(value=>value+1),Math.min(wait+50,2147483647));
+    return ()=>clearTimeout(timer);
+  },[rewardUntil]);
 
   async function run(name,work){
     if(action.current)return false;
@@ -110,14 +126,17 @@ export function usePlus(){
     }
   }
 
+  const rewardActive=rewardUntil>Date.now();
+  void tick;
   return {
-    active:storePlus||rewardPlus||preview,preview,offer,account,busy,message,
+    active:storePlus||rewardActive||preview,storePlus,rewardActive,rewardUntil:rewardActive?rewardUntil:0,
+    preview,packages,account,busy,message,
     purchaseAvailable,rewardsAvailable,adsAvailable,
     togglePreview:()=>{if(__DEV__)setPreview(value=>!value);},
     clearMessage:()=>setMessage(''),
-    purchase:()=>run('purchase',async()=>{
-      if(!storeRef.current||!offer)throw Error('Satın alma seçeneği şu anda hazır değil.');
-      const {customerInfo}=await storeRef.current.purchasePackage(offer);
+    purchase:pkg=>run('purchase',async()=>{
+      if(!storeRef.current||!pkg)throw Error('Abonelik seçeneği şu anda hazır değil.');
+      const {customerInfo}=await storeRef.current.purchasePackage(pkg);
       updatePurchase(customerInfo);
       if(!customerInfo.entitlements.active[ENTITLEMENT])setMessage('Mağaza onayı bekleniyor.');
     }),
@@ -142,7 +161,7 @@ export function usePlus(){
       if(refresh.current)await refresh.current.catch(()=>{});
       sessionRef.current=null;
       setAccount(null);
-      setRewardPlus(false);
+      setRewardUntil(0);
       await Promise.all([clearRewardSession(),SecureStore.deleteItemAsync(REWARD_CACHE)]);
     }),
     acceptInvite:code=>run('invite',async()=>{
@@ -153,8 +172,10 @@ export function usePlus(){
     }),
     refreshRewards:()=>run('refresh',refreshAccount),
     watchAd:()=>run('video',async()=>{
+      // Aboneliği olan kullanıcıya reklam gerekmez; ödül Plus'ı varken süre biriktirmeye devam edilir.
+      if(storePlus)return;
       const before=await refreshAccount();
-      if(!before||before.plus)return;
+      if(!before)return;
       const {ticket,userId}=await rewardRequest('/reward/ticket',{body:{},accessToken:sessionRef.current?.accessToken});
       if(!await playRewardedAd(ticket,userId)){
         setMessage('Video tamamlanmadı.');

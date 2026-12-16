@@ -305,6 +305,25 @@ export const ThemeContext=createContext({
   s
 });
 
+// One preference subscription for the whole tree, including reader overlays.
+const MotionContext=createContext(false);
+export function useMotionEnabled(){return useContext(MotionContext);}
+export function MotionProvider({children}){
+  const [enabled,setEnabled]=useState(false);
+  useEffect(()=>{
+    let pending=true;
+    const sub=AccessibilityInfo.addEventListener('reduceMotionChanged',reduced=>{
+      pending=false;
+      setEnabled(!reduced);
+    });
+    AccessibilityInfo.isReduceMotionEnabled().then(reduced=>{
+      if(pending)setEnabled(!reduced);
+    }).catch(()=>{});
+    return ()=>{pending=false;sub.remove();};
+  },[]);
+  return <MotionContext.Provider value={enabled}>{children}</MotionContext.Provider>;
+}
+
 export function ThemeProvider({mode='light',colors,children}){
   const m=mode==='dark'?'dark':'light';
   const val=useMemo(()=>({
@@ -360,38 +379,43 @@ export function SurfaceWash({from='#F3EEFA',to='#FAF7F2',strength=1,fade=1}){
   </View>;
 }
 
-export function EntryMotion({motionKey,children,style}){
+export function EntryMotion({motionKey,children,style,pointerEvents,from='bottom',onChangeOnly=false}){
+  const enabled=useMotionEnabled();
   const entry=useRef(new Animated.Value(1)).current;
-  const [reduceMotion,setReduceMotion]=useState(false);
-  useEffect(()=>{
-    let active=true;
-    AccessibilityInfo.isReduceMotionEnabled().then(value=>{if(active)setReduceMotion(value);}).catch(()=>{});
-    const subscription=AccessibilityInfo.addEventListener('reduceMotionChanged',setReduceMotion);
-    return ()=>{active=false;subscription.remove();};
-  },[]);
+  const previous=useRef(null);
   useLayoutEffect(()=>{
-    if(reduceMotion){entry.setValue(1);return;}
+    const last=previous.current;
+    previous.current={motionKey};
+    // Changing the OS preference should never replay visible panels.
+    if(!enabled||(!last&&onChangeOnly)||(last&&Object.is(last.motionKey,motionKey))){
+      entry.setValue(1);
+      return;
+    }
     entry.setValue(0);
-    const animation=Animated.timing(entry,{toValue:1,duration:180,easing:Easing.out(Easing.cubic),useNativeDriver:true,isInteraction:false});
+    const animation=Animated.timing(entry,{toValue:1,duration:175,easing:Easing.out(Easing.cubic),useNativeDriver:true,isInteraction:false});
     animation.start();
     return ()=>animation.stop();
-  },[entry,motionKey,reduceMotion]);
-  return <Animated.View style={[style,{opacity:entry,transform:[{translateY:entry.interpolate({inputRange:[0,1],outputRange:[8,0]})}]}]}>
+  },[entry,motionKey,enabled,onChangeOnly]);
+  const offset=from==='left'?-16:from==='top'?-8:8;
+  const slide=entry.interpolate({inputRange:[0,1],outputRange:[offset,0]});
+  const transform=from==='left'?[{translateX:slide}]:[{translateY:slide}];
+  return <Animated.View pointerEvents={pointerEvents} style={[style,{opacity:entry},from!=='fade'&&{transform}]}>
     {children}
   </Animated.View>;
 }
 
 // Cam görünümü düz katmanlarla çizilir (örnek başına bir SVG yerine): okuyucuda onlarca örnek var.
-export function LiquidGlass({children,style,tone='dark',pointerEvents}){
+export function LiquidGlass({children,style,tone='dark',pointerEvents,enter}){
   const light=tone==='light';
-  return <View pointerEvents={pointerEvents} style={[light?s.glassLight:s.glassDark,style]}>
+  const Surface=enter?EntryMotion:View;
+  return <Surface {...(enter?{from:enter}:{})} pointerEvents={pointerEvents} style={[light?s.glassLight:s.glassDark,style]}>
     <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
       <View style={{position:'absolute',left:0,right:0,top:0,height:'55%',backgroundColor:light?'rgba(255,255,255,0.30)':'rgba(255,255,255,0.10)'}}/>
       <View style={{position:'absolute',left:0,right:0,bottom:0,height:'35%',backgroundColor:light?'rgba(243,238,250,0.20)':'rgba(42,27,59,0.16)'}}/>
     </View>
     <View pointerEvents="none" style={[s.glassSpecular,{backgroundColor:light?'rgba(255,255,255,0.75)':'rgba(255,255,255,0.34)'}]}/>
     {children}
-  </View>;
+  </Surface>;
 }
 
 export const DURI_NAME='Duri';

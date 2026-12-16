@@ -90,6 +90,14 @@ android {
     namespace 'app.derspdf.mobile'
     defaultConfig {
         applicationId 'app.derspdf.mobile'
+        if (org.gradle.internal.os.OperatingSystem.current().isWindows()) {
+            // Hash long React Native codegen paths before Ninja hits MAX_PATH.
+            externalNativeBuild {
+                cmake {
+                    arguments "-DCMAKE_OBJECT_PATH_MAX=220"
+                }
+            }
+        }
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1

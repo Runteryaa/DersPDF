@@ -9,6 +9,7 @@ module.exports = ({config})=>({
   },
   plugins:[
     ...(config.plugins||[]),
+    'expo-video',
     ['react-native-google-mobile-ads',{
       androidAppId:process.env.DERSPDF_ADMOB_ANDROID_APP_ID||'ca-app-pub-3940256099942544~3347511713',
       iosAppId:process.env.DERSPDF_ADMOB_IOS_APP_ID||'ca-app-pub-3940256099942544~1458002511',

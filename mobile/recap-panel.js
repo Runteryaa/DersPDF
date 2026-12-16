@@ -4,7 +4,7 @@ import Svg,{Defs,LinearGradient,Rect,Stop} from 'react-native-svg';
 import { captureRef, releaseCapture } from 'react-native-view-shot';
 import * as Sharing from 'expo-sharing';
 import { Lock, Share2 } from 'lucide-react-native';
-import { Button, haptic, Mascot, useTheme } from './ui';
+import { Button, EntryMotion, haptic, Mascot, useTheme } from './ui';
 import { recapData } from './store';
 
 const MONTHS=['Ocak','Şubat','Mart','Nisan','Mayıs','Haziran','Temmuz','Ağustos','Eylül','Ekim','Kasım','Aralık'];
@@ -122,6 +122,7 @@ export function RecapPanel({plus,onNeedPlus}){
       {[['week','Hafta'],['month','Ay'],['year','Yıl']].map(([k,l])=>
         <Button key={k} title={l} selected={kind===k} onPress={()=>{haptic.pick();setKind(k);}}/>)}
     </View>
+    <EntryMotion motionKey={kind} style={{gap:14}}>
     {empty?<View style={{alignItems:'center',gap:8,paddingVertical:20}}>
       <Mascot size={64} mood="calm"/>
       <Text style={[ts.field,{textAlign:'center'}]}>Bu dönemde çalışma kaydı yok</Text>
@@ -143,5 +144,6 @@ export function RecapPanel({plus,onNeedPlus}){
         <View style={{flex:1}}><Text style={ts.field}>Paylaşılabilir özet kartı</Text><Text style={ts.meta}>Duri’li güzel kartı arkadaşlarınla paylaşmak için DersPDF Plus.</Text></View>
       </Pressable>
     </>}
+    </EntryMotion>
   </View>;
 }

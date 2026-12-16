@@ -1,0 +1,19 @@
+node_modules/
+.expo/
+dist/
+mobile/pdf.reader
+.env
+.env.*
+derspdf-plus.sqlite*
+
+.agents/
+.claude/
+prototype-web/
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/.cxx/
+android/app/build/
+android/local.properties
+android/app/debug.keystore
+/MicrosoftTeams-video (1).mp4

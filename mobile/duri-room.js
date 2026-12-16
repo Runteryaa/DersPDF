@@ -2,7 +2,7 @@ import React,{useState} from 'react';
 import { Pressable, Text, View } from 'react-native';
 import Svg,{Circle,Ellipse,Path,Rect} from 'react-native-svg';
 import { Lock, Star } from 'lucide-react-native';
-import { Button, haptic, Mascot, useTheme } from './ui';
+import { Button, EntryMotion, haptic, Mascot, useTheme } from './ui';
 import { buyDuriItem, duriItems, duriPoints, equipDuriItem } from './store';
 import { Accessory, DURI_ITEMS, DURI_SLOTS } from './duri-items';
 import { refreshOutfit, useOutfit } from './duri-outfit';
@@ -73,7 +73,7 @@ export function DuriRoomPanel({plus,onNeedPlus}){
       {DURI_SLOTS.map(sl=><Button key={sl.id} title={sl.label} selected={slot===sl.id} onPress={()=>{haptic.pick();setSlot(sl.id);setNote('');}}/>)}
     </View>
     {!!note&&<Text style={[ts.meta,{color:tc.rose,fontWeight:'800'}]}>{note}</Text>}
-    <View style={{gap:10}}>
+    <EntryMotion motionKey={slot} style={{gap:10}}>
       {items.map(item=>{
         const r=row(item.id),has=!!r,on=has&&!!r.equipped,locked=item.plus&&!plus;
         return <View key={item.id} style={{flexDirection:'row',alignItems:'center',gap:12,padding:10,borderRadius:20,backgroundColor:tc.paper,borderWidth:1.5,borderColor:on?tc.plumBright:tc.line,borderBottomWidth:5,borderBottomColor:on?tc.plumEdge:tc.edge}}>
@@ -89,6 +89,6 @@ export function DuriRoomPanel({plus,onNeedPlus}){
             :<Button title="Al" primary disabled={false} onPress={()=>buy(item)}/>}
         </View>;
       })}
-    </View>
+    </EntryMotion>
   </View>;
 }

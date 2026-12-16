@@ -26,7 +26,7 @@ export function SidebarDrawer({
   useEffect(()=>{if(page)setJumpInput(String(page));},[page]);
 
   return <View style={[st.sidebarOverlay,{paddingTop:insets.top+8,paddingBottom:insets.bottom+8,paddingLeft:insets.left+8}]}>
-    <LiquidGlass style={st.sidebarCard}>
+    <LiquidGlass enter="left" style={st.sidebarCard}>
       <View style={st.head}>
         <Text style={st.title}>Kenar Çubuğu</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="Kenar çubuğunu kapat" onPress={onClose} style={st.iconClose}>
@@ -50,7 +50,7 @@ export function SidebarDrawer({
         })}
       </View>
 
-      <EntryMotion motionKey={tab} style={{flex:1}}>
+      <EntryMotion onChangeOnly motionKey={tab} style={{flex:1}}>
       {tab==='thumbs'&&<View style={{flex:1,gap:8}}>
         <View style={st.jumpRow}>
           <TextInput style={st.darkInput} keyboardType="number-pad" value={jumpInput} onChangeText={setJumpInput} placeholder="Sayfa" placeholderTextColor="#B5A3C4"
@@ -188,7 +188,7 @@ export function TextBoxModal({draftItem,onSave,onCancel,onDelete}){
       textDecorationLine:underline?'underline':'none',fontFamily:fontFamily==='mono'?'monospace':fontFamily==='serif'?Platform.select({ios:'Georgia',default:'serif'}):undefined,
     }]} multiline disableFullscreenUI placeholder="PDF’ye yaz…" placeholderTextColor={c.muted} value={text} onChangeText={value=>update({text:value})}/>
     <Button title={format?'Biçimi gizle':'Metni biçimlendir'} quiet selected={format} onPress={()=>setFormat(value=>!value)}/>
-    {format&&<>
+    {format&&<EntryMotion from="top" style={{gap:10}}>
       <View style={s.row}>
         <FormatButton icon={Minus} label="Yazıyı küçült" onPress={()=>update({fontSize:Math.max(10,fontSize-2)})}/>
         <Text style={s.field}>{fontSize} pt</Text>
@@ -206,7 +206,7 @@ export function TextBoxModal({draftItem,onSave,onCancel,onDelete}){
       <AnnotationColors choices={SHAPE_COLORS.filter(choice=>choice.hex!=='transparent')} selected={color} onSelect={value=>update({color:value})}/>
       <Text style={s.meta}>Kutu zemini</Text>
       <AnnotationColors choices={TEXT_BACKGROUNDS} selected={bg} onSelect={value=>update({bg:value})}/>
-    </>}
+    </EntryMotion>}
   </AnnotationEditor>;
 }
 
